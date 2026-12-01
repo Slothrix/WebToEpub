@@ -52,149 +52,1009 @@ class Library { // eslint-disable-line no-unused-vars
         }
     }
 
-    static LibHighestFileNumber(Content, Regex, String) {
-        let array = Content.map(a => a = a.filename).filter(a => a.match(Regex)).map(a => a = parseInt(a.substring(String.length, String.length + 4)));
-        return Math.max(...array);
+    static LibHighestFileNumber(Content, Regex, prefix) {
+        let array = Content.map(a => a.filename)
+            .filter(filename => filename.match(Regex))
+            .map(filename => {
+                let match = filename.substring(prefix.length).match(/^[0-9]+/);
+                return match ? parseInt(match[0], 10) : -1;
+            })
+            .filter(num => num >= 0);
+        return array.length > 0 ? Math.max(...array) : -1;
+    }
+
+    static LibExtractDigits(filename, prefix) {
+        let match = filename.substring(prefix.length).match(/^[0-9]+/);
+        return match ? match[0] : "";
+    }
+
+    static LibSplitHrefFragment(href) {
+        if (href == null) {
+            return ["", ""];
+        }
+        let hashIndex = href.indexOf("#");
+        return hashIndex === -1
+            ? [href, ""]
+            : [href.substring(0, hashIndex), href.substring(hashIndex)];
+    }
+
+    static LibParseXml(xmlText, mimeType = "application/xml") {
+        if (xmlText == null) {
+            return null;
+        }
+        let doc = new DOMParser().parseFromString(xmlText, mimeType);
+        if (mimeType === "application/xml" && doc.querySelector("parsererror") !== null) {
+            return null;
+        }
+        return doc;
+    }
+
+    static LibSerializeXml(doc, isNavigationDoc = false) {
+        if (isNavigationDoc) {
+            EpubPacker.formatNavigationDocument(doc);
+        } else {
+            EpubPacker.formatXmlDocument(doc);
+        }
+        let xml = new XMLSerializer().serializeToString(doc);
+        xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?>" + xml.replace(/^(?:\s*<\?xml\b[^?]*\?>)+/i, "");
+        xml = xml.replace(/^(<\?xml[^?]*\?>)\s*/i, "$1\n");
+        if (isNavigationDoc || doc.doctype != null) {
+            xml = xml.replace(/((?:^|\n)<!DOCTYPE[^>]*>)\s*/i, "$1\n");
+        }
+        return xml;
+    }
+
+    static LibBlobToDataUrl(blob) {
+        return new Promise((resolve, reject) => {
+            let reader = new FileReader();
+            reader.onload = () => {
+                let result = reader.result;
+                if (result.startsWith("data:application/octet-stream;base64,")) {
+                    result = result.replace(/^data:application\/octet-stream;base64,/, "data:application/epub+zip;base64,");
+                }
+                resolve(result);
+            };
+            reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(blob);
+        });
+    }
+
+    static LibNormalizeXmlDeclaration(xhtmlText) {
+        if (/^\s*<\?xml\b/i.test(xhtmlText)) {
+            return xhtmlText.replace(/^(?:\s*<\?xml\b[^?]*\?>)+/i, "<?xml version=\"1.0\" encoding=\"utf-8\"?>");
+        }
+        return xhtmlText;
+    }
+
+    static LibExtractChapterMetadataFromXhtml(xhtmlText) {
+        let doc = Library.LibParseXml(xhtmlText, "application/xml")
+            || Library.LibParseXml(xhtmlText, "text/html");
+        if (doc == null) {
+            return { headerTexts: [], fallbackHeaderTexts: [], titleText: null };
+        }
+        let headerTexts = [...doc.getElementsByTagName("h1")]
+            .map(el => el.textContent)
+            .filter(t => t != null);
+        let fallbackHeaderTexts = [...doc.getElementsByTagName("h2")]
+            .map(el => el.textContent)
+            .filter(t => t != null);
+        let titleEl = doc.getElementsByTagName("title")[0];
+        let titleText = titleEl ? titleEl.textContent : null;
+        return { headerTexts, fallbackHeaderTexts, titleText };
+    }
+
+    static LibBuildTocTitlesMap(navDoc, ncxDoc) {
+        let map = new Map();
+        let pushTitle = (rawHref, text) => {
+            if (!rawHref || util.isNullOrEmpty(text)) {
+                return;
+            }
+            let [baseHref] = Library.LibSplitHrefFragment(rawHref);
+            if (!baseHref) {
+                return;
+            }
+            let list = map.get(baseHref);
+            if (!list) {
+                list = [];
+                map.set(baseHref, list);
+            }
+            let trimmed = text.trim();
+            if (!list.includes(trimmed)) {
+                list.push(trimmed);
+            }
+        };
+
+        if (navDoc != null) {
+            let navLinks = [...navDoc.getElementsByTagNameNS("*", "a")];
+            for (let a of navLinks) {
+                let li = a.parentElement;
+                let hasNestedOl = li && [...li.children].some(c => c.localName === "ol");
+                if (!hasNestedOl) {
+                    pushTitle(a.getAttribute("href"), a.textContent);
+                }
+            }
+            for (let a of navLinks) {
+                pushTitle(a.getAttribute("href"), a.textContent);
+            }
+        }
+        if (ncxDoc != null) {
+            let navPoints = [...ncxDoc.getElementsByTagNameNS("*", "navPoint")];
+            let extractNcx = (np) => {
+                let children = [...np.children];
+                let contentEl = children.find(el => el.localName === "content");
+                let labelEl = children.find(el => el.localName === "navLabel");
+                let textEl = labelEl ? [...labelEl.children].find(el => el.localName === "text") : null;
+                return { src: contentEl?.getAttribute("src"), title: textEl?.textContent };
+            };
+            for (let np of navPoints) {
+                let hasChildNp = [...np.children].some(c => c.localName === "navPoint");
+                if (!hasChildNp) {
+                    let info = extractNcx(np);
+                    pushTitle(info.src, info.title);
+                }
+            }
+            for (let np of navPoints) {
+                let info = extractNcx(np);
+                pushTitle(info.src, info.title);
+            }
+        }
+        return map;
+    }
+
+    static async LibIsInformationPageEntry(entry, opfDoc, storyUrl) {
+        if (!/^OEBPS\/Text\/0+_Information\.xhtml$/.test(entry.filename)) {
+            return false;
+        }
+        let text = await entry.getData(new zip.TextWriter());
+        if (text.includes("webToEpub-table-of-content-url")) {
+            return true;
+        }
+        if (opfDoc != null) {
+            let digits = Library.LibExtractDigits(entry.filename, "OEBPS/Text/");
+            let xhtmlId = "xhtml" + digits;
+            let sourceEl = [...opfDoc.getElementsByTagNameNS("*", "source")]
+                .find(el => el.getAttribute("id") === "id." + xhtmlId);
+            let sourceUrl = sourceEl?.textContent?.trim();
+            let bookIdEl = [...opfDoc.getElementsByTagNameNS("*", "identifier")]
+                .find(el => el.getAttribute("id") === "BookId");
+            let bookId = bookIdEl?.textContent?.trim();
+            if (sourceUrl && ((storyUrl && sourceUrl === storyUrl) || (bookId && bookId.endsWith(sourceUrl)))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static LibRewriteXhtmlChapterLinks(xhtmlText, basenameMap) {
+        if (basenameMap.size === 0) {
+            return xhtmlText;
+        }
+        return xhtmlText.replace(/href="((?:\.\.\/Text\/|\.\.\/|Text\/|\.\/)?)([^"#]+)(#[^"]*)?"/g, (full, dir, file, hash) => {
+            let mapped = basenameMap.get(file);
+            return mapped ? `href="${dir}${mapped}${hash || ""}"` : full;
+        });
+    }
+
+    static LibRewriteXhtmlImageLinks(xhtmlText, imageHrefMap) {
+        if (imageHrefMap.size === 0) {
+            return xhtmlText;
+        }
+        return xhtmlText.replace(/(src|xlink:href|href)="((?:\.\.\/|\/)?)(Images\/[^"#]+)(#[^"]*)?"/g, (full, attr, prefix, href, hash) => {
+            let mapped = imageHrefMap.get(href);
+            return mapped ? `${attr}="${prefix}${mapped}${hash || ""}"` : full;
+        });
+    }
+
+    static LibFormatStandardizedChapterName(paddedDigits, ordinal, standardizeMode, detectedChapterNumber) {
+        let prefix = "OEBPS/Text/" + paddedDigits;
+        if (standardizeMode === "chapterAware") {
+            if (detectedChapterNumber != null && detectedChapterNumber !== "") {
+                return prefix + "_" + detectedChapterNumber + "_.xhtml";
+            }
+            return prefix + "_.xhtml";
+        }
+        return prefix + "_" + ordinal + "_.xhtml";
+    }
+
+    static LibBuildTextRenamePlan(sortedTextItems, infoItem, opfDoc, targetWidth, useStandardizeFilenames, standardizeMode) {
+        let filenameMap = new Map();
+        let hrefMap = new Map();
+        let basenameMap = new Map();
+        let idMap = new Map();
+        let opfItems = opfDoc ? [...opfDoc.getElementsByTagNameNS("*", "item")] : [];
+
+        let registerEntry = (item, newFilename) => {
+            let newDigits = util.zeroPad(item.num, targetWidth);
+            let oldHref = item.entry.filename.slice(6);
+            let opfItem = opfItems.find(el => el.getAttribute("href") === oldHref);
+            let oldId = opfItem?.getAttribute("id") || ("xhtml" + item.digits);
+            let newId = "xhtml" + newDigits;
+
+            if (oldId !== newId) {
+                idMap.set(oldId, newId);
+            }
+            if (item.entry.filename !== newFilename) {
+                filenameMap.set(item.entry.filename, newFilename);
+                hrefMap.set(oldHref, newFilename.slice(6));
+                basenameMap.set(item.entry.filename.slice("OEBPS/Text/".length), newFilename.slice("OEBPS/Text/".length));
+            }
+        };
+
+        if (infoItem != null) {
+            let newDigits = util.zeroPad(infoItem.num, targetWidth);
+            registerEntry(infoItem, "OEBPS/Text/" + newDigits + infoItem.suffix);
+        }
+
+        let ordinal = 1;
+        for (let item of sortedTextItems) {
+            let newDigits = util.zeroPad(item.num, targetWidth);
+            let newFilename = useStandardizeFilenames
+                ? Library.LibFormatStandardizedChapterName(newDigits, ordinal, standardizeMode, item.detectedChapterNumber)
+                : "OEBPS/Text/" + newDigits + item.suffix;
+            registerEntry(item, newFilename);
+            ordinal++;
+        }
+
+        return { filenameMap, hrefMap, basenameMap, idMap };
+    }
+
+    static LibApplyOpfAndTocRenames(opfDoc, ncxDoc, navDoc, idMap, hrefMap) {
+        if (opfDoc != null && (idMap.size > 0 || hrefMap.size > 0)) {
+            for (let el of opfDoc.getElementsByTagNameNS("*", "source")) {
+                let idAttr = el.getAttribute("id");
+                if (idAttr && idAttr.startsWith("id.") && idMap.has(idAttr.slice(3))) {
+                    el.setAttribute("id", "id." + idMap.get(idAttr.slice(3)));
+                }
+            }
+            for (let el of opfDoc.getElementsByTagNameNS("*", "item")) {
+                let idAttr = el.getAttribute("id");
+                if (idAttr && idMap.has(idAttr)) {
+                    el.setAttribute("id", idMap.get(idAttr));
+                }
+                let hrefAttr = el.getAttribute("href");
+                if (hrefAttr && hrefMap.has(hrefAttr)) {
+                    el.setAttribute("href", hrefMap.get(hrefAttr));
+                }
+            }
+            for (let el of opfDoc.getElementsByTagNameNS("*", "itemref")) {
+                let idrefAttr = el.getAttribute("idref");
+                if (idrefAttr && idMap.has(idrefAttr)) {
+                    el.setAttribute("idref", idMap.get(idrefAttr));
+                }
+            }
+            for (let el of opfDoc.getElementsByTagNameNS("*", "reference")) {
+                let [baseHref, frag] = Library.LibSplitHrefFragment(el.getAttribute("href"));
+                if (hrefMap.has(baseHref)) {
+                    el.setAttribute("href", hrefMap.get(baseHref) + frag);
+                }
+            }
+        }
+        if (ncxDoc != null && hrefMap.size > 0) {
+            for (let el of ncxDoc.getElementsByTagNameNS("*", "content")) {
+                let [baseSrc, frag] = Library.LibSplitHrefFragment(el.getAttribute("src"));
+                if (hrefMap.has(baseSrc)) {
+                    el.setAttribute("src", hrefMap.get(baseSrc) + frag);
+                }
+            }
+        }
+        if (navDoc != null && hrefMap.size > 0) {
+            for (let el of navDoc.getElementsByTagNameNS("*", "a")) {
+                let [baseHref, frag] = Library.LibSplitHrefFragment(el.getAttribute("href"));
+                if (hrefMap.has(baseHref)) {
+                    el.setAttribute("href", hrefMap.get(baseHref) + frag);
+                }
+            }
+        }
+    }
+
+    static LibRemapNavPointNode(navPoint, prevNcxDoc, addHrefMap, state) {
+        let directChildren = [...navPoint.children];
+        let contentEl = directChildren.find(el => el.localName === "content");
+        let [baseSrc, frag] = Library.LibSplitHrefFragment(contentEl?.getAttribute("src"));
+        let childNavPoints = directChildren.filter(el => el.localName === "navPoint");
+
+        if (!addHrefMap.has(baseSrc)) {
+            let remappedChildren = [];
+            for (let child of childNavPoints) {
+                remappedChildren.push(...Library.LibRemapNavPointNode(child, prevNcxDoc, addHrefMap, state));
+            }
+            return remappedChildren;
+        }
+
+        let newSrc = addHrefMap.get(baseSrc) + frag;
+        let cloned = prevNcxDoc.importNode(navPoint, false);
+        cloned.setAttribute("id", "body" + util.zeroPad(state.nextBodyId++, 4));
+        if (newSrc !== state.lastSrc) {
+            state.playOrder++;
+            state.lastSrc = newSrc;
+        }
+        cloned.setAttribute("playOrder", String(state.playOrder));
+
+        for (let child of directChildren) {
+            if (child.localName === "navPoint") {
+                continue;
+            }
+            let importedChild = prevNcxDoc.importNode(child, true);
+            if (importedChild.localName === "content") {
+                importedChild.setAttribute("src", newSrc);
+            }
+            cloned.appendChild(importedChild);
+        }
+        for (let child of childNavPoints) {
+            for (let remappedChild of Library.LibRemapNavPointNode(child, prevNcxDoc, addHrefMap, state)) {
+                cloned.appendChild(remappedChild);
+            }
+        }
+        return [cloned];
+    }
+
+    static LibRemapNavListItem(liNode, prevNavDoc, addHrefMap) {
+        let directChildren = [...liNode.children];
+        let linkEl = directChildren.find(el => el.localName === "a");
+        let [baseHref, frag] = Library.LibSplitHrefFragment(linkEl?.getAttribute("href"));
+        let nestedOl = directChildren.find(el => el.localName === "ol");
+
+        let remappedChildren = [];
+        if (nestedOl) {
+            for (let childLi of [...nestedOl.children].filter(el => el.localName === "li")) {
+                remappedChildren.push(...Library.LibRemapNavListItem(childLi, prevNavDoc, addHrefMap));
+            }
+        }
+
+        if (!addHrefMap.has(baseHref)) {
+            return remappedChildren;
+        }
+
+        let ns = prevNavDoc.documentElement.namespaceURI || "http://www.w3.org/1999/xhtml";
+        let newLi = prevNavDoc.createElementNS(ns, "li");
+        let newLink = prevNavDoc.createElementNS(ns, "a");
+        newLink.setAttribute("href", addHrefMap.get(baseHref) + frag);
+        newLink.textContent = linkEl ? linkEl.textContent : "";
+        newLi.appendChild(newLink);
+
+        if (remappedChildren.length > 0) {
+            let newOl = prevNavDoc.createElementNS(ns, "ol");
+            for (let childLi of remappedChildren) {
+                newOl.appendChild(childLi);
+            }
+            newLi.appendChild(newOl);
+        }
+        return [newLi];
+    }
+
+    static LibBuildNavListFromNavPoint(navPoint, prevNavDoc) {
+        let ns = prevNavDoc.documentElement.namespaceURI || "http://www.w3.org/1999/xhtml";
+        let directChildren = [...navPoint.children];
+        let labelEl = directChildren.find(el => el.localName === "navLabel");
+        let textEl = labelEl ? [...labelEl.children].find(el => el.localName === "text") : null;
+        let contentEl = directChildren.find(el => el.localName === "content");
+        let childNavPoints = directChildren.filter(el => el.localName === "navPoint");
+
+        let newLi = prevNavDoc.createElementNS(ns, "li");
+        let newLink = prevNavDoc.createElementNS(ns, "a");
+        newLink.setAttribute("href", contentEl?.getAttribute("src") || "");
+        newLink.textContent = textEl ? textEl.textContent : "";
+        newLi.appendChild(newLink);
+
+        if (childNavPoints.length > 0) {
+            let newOl = prevNavDoc.createElementNS(ns, "ol");
+            for (let child of childNavPoints) {
+                newOl.appendChild(Library.LibBuildNavListFromNavPoint(child, prevNavDoc));
+            }
+            newLi.appendChild(newOl);
+        }
+        return newLi;
+    }
+
+    static LibCollectFallbackNavLinks(navPoint, out = []) {
+        let directChildren = [...navPoint.children];
+        let labelEl = directChildren.find(el => el.localName === "navLabel");
+        let textEl = labelEl ? [...labelEl.children].find(el => el.localName === "text") : null;
+        let contentEl = directChildren.find(el => el.localName === "content");
+        let childNavPoints = directChildren.filter(el => el.localName === "navPoint");
+
+        if (contentEl?.getAttribute("src")) {
+            out.push({
+                href: contentEl.getAttribute("src"),
+                text: textEl ? textEl.textContent : ""
+            });
+        }
+        for (let child of childNavPoints) {
+            Library.LibCollectFallbackNavLinks(child, out);
+        }
+        return out;
+    }
+
+    static LibParseTextEntries(entries) {
+        return entries
+            .filter(a => /^OEBPS\/Text\/[0-9]+.*\.xhtml$/.test(a.filename))
+            .map(entry => {
+                let digits = Library.LibExtractDigits(entry.filename, "OEBPS/Text/");
+                return {
+                    entry,
+                    digits,
+                    num: parseInt(digits, 10),
+                    suffix: entry.filename.substring("OEBPS/Text/".length + digits.length)
+                };
+            })
+            .sort((a, b) => a.num - b.num);
+    }
+
+    static async LibPopulateDetectedChapterNumbers(chapterItems, navDoc, ncxDoc, xhtmlCache) {
+        let tocTitlesByHref = Library.LibBuildTocTitlesMap(navDoc, ncxDoc);
+        for (let item of chapterItems) {
+            let xhtmlText = xhtmlCache.get(item.entry.filename);
+            if (xhtmlText == null) {
+                xhtmlText = await item.entry.getData(new zip.TextWriter());
+                xhtmlCache.set(item.entry.filename, xhtmlText);
+            }
+            let { headerTexts, fallbackHeaderTexts, titleText } = Library.LibExtractChapterMetadataFromXhtml(xhtmlText);
+            let tocTitles = tocTitlesByHref.get(item.entry.filename.slice(6)) || [];
+            item.detectedChapterNumber = util.extractChapterNumberFromSources(
+                headerTexts,
+                titleText,
+                tocTitles,
+                fallbackHeaderTexts
+            );
+        }
+    }
+
+    static async LibNormalizeEpub(epubBase64, storyUrl, useStandardizeFilenames, standardizeMode, useDynamicPadding) {
+        let epubReader = new zip.Data64URIReader(epubBase64);
+        let epubZip = new zip.ZipReader(epubReader, {useWebWorkers: false});
+        try {
+            let epubContent = (await epubZip.getEntries()).filter(a => a.directory == false);
+
+            let opfEntry = epubContent.find(a => a.filename == "OEBPS/content.opf");
+            let ncxEntry = epubContent.find(a => a.filename == "OEBPS/toc.ncx");
+            let navEntry = epubContent.find(a => a.filename == "OEBPS/toc.xhtml");
+            let containerEntry = epubContent.find(a => a.filename == "META-INF/container.xml");
+
+            let opfText = opfEntry ? await opfEntry.getData(new zip.TextWriter()) : null;
+            let ncxText = ncxEntry ? await ncxEntry.getData(new zip.TextWriter()) : null;
+            let navText = navEntry ? await navEntry.getData(new zip.TextWriter()) : null;
+            let containerText = containerEntry ? await containerEntry.getData(new zip.TextWriter()) : null;
+
+            let opfDoc = Library.LibParseXml(opfText);
+            let ncxDoc = Library.LibParseXml(ncxText);
+            let navDoc = Library.LibParseXml(navText);
+            let containerDoc = Library.LibParseXml(containerText);
+
+            let allTextItems = Library.LibParseTextEntries(epubContent);
+            let infoItem = null;
+            for (let item of allTextItems) {
+                if (await Library.LibIsInformationPageEntry(item.entry, opfDoc, storyUrl)) {
+                    infoItem = item;
+                    break;
+                }
+            }
+            let chapterItems = allTextItems.filter(item => infoItem == null || item.entry.filename !== infoItem.entry.filename);
+            let xhtmlCache = new Map();
+            if (useStandardizeFilenames && standardizeMode === "chapterAware") {
+                await Library.LibPopulateDetectedChapterNumbers(chapterItems, navDoc, ncxDoc, xhtmlCache);
+            }
+
+            let maxIndex = allTextItems.reduce((max, item) => Math.max(max, item.num), 0);
+            let targetWidth = useDynamicPadding
+                ? util.paddingWidthForCount(Math.max(chapterItems.length, maxIndex))
+                : Math.max(4, String(maxIndex).length);
+
+            let { filenameMap, hrefMap, basenameMap, idMap } = Library.LibBuildTextRenamePlan(
+                chapterItems,
+                infoItem,
+                opfDoc,
+                targetWidth,
+                useStandardizeFilenames,
+                standardizeMode
+            );
+
+            Library.LibApplyOpfAndTocRenames(opfDoc, ncxDoc, navDoc, idMap, hrefMap);
+
+            let outWriter = new zip.BlobWriter("application/epub+zip");
+            let outZip = new zip.ZipWriter(outWriter, {useWebWorkers: false, compressionMethod: 8, extendedTimestamp: false});
+
+            let mimetypeEntry = epubContent.find(a => a.filename == "mimetype");
+            if (mimetypeEntry) {
+                outZip.add("mimetype", new zip.TextReader(await mimetypeEntry.getData(new zip.TextWriter())), {compressionMethod: 0});
+            }
+
+            let skipNames = new Set([
+                "mimetype",
+                "META-INF/container.xml",
+                "OEBPS/content.opf",
+                "OEBPS/toc.ncx",
+                "OEBPS/toc.xhtml"
+            ]);
+            for (let element of epubContent) {
+                if (skipNames.has(element.filename)) {
+                    continue;
+                }
+                let targetFilename = filenameMap.get(element.filename) || element.filename;
+                if (/^OEBPS\/Text\/.*\.xhtml$/i.test(element.filename)) {
+                    let xhtmlText = xhtmlCache.has(element.filename)
+                        ? xhtmlCache.get(element.filename)
+                        : await element.getData(new zip.TextWriter());
+                    xhtmlText = Library.LibNormalizeXmlDeclaration(xhtmlText);
+                    xhtmlText = Library.LibRewriteXhtmlChapterLinks(xhtmlText, basenameMap);
+                    outZip.add(targetFilename, new zip.TextReader(xhtmlText));
+                } else {
+                    outZip.add(targetFilename, new zip.BlobReader(await element.getData(new zip.BlobWriter())));
+                }
+            }
+
+            if (containerEntry) {
+                let outContainer = containerDoc != null
+                    ? Library.LibSerializeXml(containerDoc, false)
+                    : Library.LibNormalizeXmlDeclaration(containerText);
+                outZip.add("META-INF/container.xml", new zip.TextReader(outContainer));
+            }
+            if (opfEntry) {
+                let outOpf = opfDoc != null
+                    ? Library.LibSerializeXml(opfDoc, false)
+                    : Library.LibNormalizeXmlDeclaration(opfText);
+                outZip.add("OEBPS/content.opf", new zip.TextReader(outOpf));
+            }
+            if (ncxEntry) {
+                let outNcx = ncxDoc != null
+                    ? Library.LibSerializeXml(ncxDoc, false)
+                    : Library.LibNormalizeXmlDeclaration(ncxText);
+                outZip.add("OEBPS/toc.ncx", new zip.TextReader(outNcx));
+            }
+            if (navEntry) {
+                let outNav = navText;
+                if (navDoc != null) {
+                    outNav = Library.LibSerializeXml(navDoc, true);
+                } else if (hrefMap.size > 0) {
+                    outNav = Library.LibNormalizeXmlDeclaration(navText).replace(/href="([^"#]+)(#[^"]*)?"/g, (full, href, frag) => {
+                        let mapped = hrefMap.get(href);
+                        return mapped ? `href="${mapped}${frag || ""}"` : full;
+                    });
+                } else {
+                    outNav = Library.LibNormalizeXmlDeclaration(navText);
+                }
+                outZip.add("OEBPS/toc.xhtml", new zip.TextReader(outNav));
+            }
+
+            return await outZip.close();
+        } finally {
+            await epubZip.close?.();
+        }
+    }
+
+    static async LibNormalizeAll() {
+        let libArray = await Library.LibGetStorageIDs();
+        if (!libArray || libArray.length === 0) {
+            return;
+        }
+        let userPreferences = Library.userPreferences || UserPreferences.readFromLocalStorage();
+        let useDynamicPadding = userPreferences?.dynamicPadding?.value ?? false;
+        let useStandardizeFilenames = userPreferences?.standardizeFilenames?.value ?? false;
+        let standardizeMode = userPreferences?.standardizeFilenamesMode?.value ?? "incremental";
+
+        Library.LibShowLoadingText();
+        ProgressBar.setMax(libArray.length);
+        ProgressBar.setValue(0);
+
+        try {
+            for (let i = 0; i < libArray.length; i++) {
+                let libId = libArray[i];
+                let epubBase64 = await Library.LibGetFromStorage("LibEpub" + libId);
+                if (epubBase64 != null) {
+                    let storyUrl = await Library.LibGetFromStorage("LibStoryURL" + libId);
+                    let normalizedBlob = await Library.LibNormalizeEpub(
+                        epubBase64,
+                        storyUrl,
+                        useStandardizeFilenames,
+                        standardizeMode,
+                        useDynamicPadding
+                    );
+                    let normalizedDataUrl = await Library.LibBlobToDataUrl(normalizedBlob);
+                    await new Promise((resolve, reject) => {
+                        chrome.storage.local.set({
+                            ["LibEpub" + libId]: normalizedDataUrl
+                        }, () => {
+                            if (chrome.runtime?.lastError) {
+                                reject(new Error(chrome.runtime.lastError.message));
+                            } else {
+                                resolve();
+                            }
+                        });
+                    });
+                }
+                ProgressBar.setValue(i + 1);
+            }
+        } catch (err) {
+            ErrorLog.showErrorMessage(err);
+        } finally {
+            await Library.LibRenderSavedEpubs();
+        }
     }
 
     static async LibMergeEpub(PreviousEpubBase64, AddEpubBlob, LibidURL) {
         Library.LibShowLoadingText();
 
-        let PreviousEpubReader = await new zip.Data64URIReader(PreviousEpubBase64);
+        let userPreferences = Library.userPreferences || UserPreferences.readFromLocalStorage();
+        let useDynamicPadding = userPreferences?.dynamicPadding?.value ?? false;
+        let useStandardizeFilenames = userPreferences?.standardizeFilenames?.value ?? false;
+        let standardizeMode = userPreferences?.standardizeFilenamesMode?.value ?? "incremental";
+        let storyUrl = await Library.LibGetFromStorage("LibStoryURL" + LibidURL);
+
+        let PreviousEpubReader = new zip.Data64URIReader(PreviousEpubBase64);
         let PreviousEpubZip = new zip.ZipReader(PreviousEpubReader, {useWebWorkers: false});
-        let PreviousEpubContent = await PreviousEpubZip.getEntries();
-        PreviousEpubContent = PreviousEpubContent.filter(a => a.directory == false);
-
-        let AddEpubReader = await new zip.BlobReader(AddEpubBlob);
+        let AddEpubReader = new zip.BlobReader(AddEpubBlob);
         let AddEpubZip = new zip.ZipReader(AddEpubReader, {useWebWorkers: false});
-        let AddEpubContent = await AddEpubZip.getEntries();
-        AddEpubContent = AddEpubContent.filter(a => a.directory == false);
 
-        let MergedEpubWriter = new zip.BlobWriter("application/epub+zip");
-        let MergedEpubZip = new zip.ZipWriter(MergedEpubWriter,{useWebWorkers: false,compressionMethod: 8, extendedTimestamp: false});
-        //Copy PreviousEpub in MergedEpub
-        for (let element of PreviousEpubContent.filter(a => a.filename != "OEBPS/content.opf" && a.filename != "OEBPS/toc.ncx" && a.filename != "OEBPS/toc.xhtml")) {
-            if (element.filename == "mimetype") {
-                MergedEpubZip.add(element.filename, new zip.TextReader(await element.getData(new zip.TextWriter())), {compressionMethod: 0});
-                continue;
+        try {
+            let PreviousEpubContent = (await PreviousEpubZip.getEntries()).filter(a => a.directory == false);
+            let AddEpubContent = (await AddEpubZip.getEntries()).filter(a => a.directory == false);
+
+            let prevOpfEntry = PreviousEpubContent.find(a => a.filename == "OEBPS/content.opf");
+            let prevNcxEntry = PreviousEpubContent.find(a => a.filename == "OEBPS/toc.ncx");
+            let addOpfEntry = AddEpubContent.find(a => a.filename == "OEBPS/content.opf");
+            let addNcxEntry = AddEpubContent.find(a => a.filename == "OEBPS/toc.ncx");
+            if (!prevOpfEntry || !prevNcxEntry || !addOpfEntry || !addNcxEntry) {
+                throw new Error("Missing required EPUB metadata (content.opf or toc.ncx) while merging.");
             }
-            MergedEpubZip.add(element.filename, new zip.BlobReader(await element.getData(new zip.BlobWriter())));
-        }
 
-        let ImagenumberPreviousEpub = Library.LibHighestFileNumber(PreviousEpubContent, new RegExp("OEBPS/Images/[0-9]{4}"), "OEBPS/Images/") + 1;
-        let TextnumberPreviousEpub = Library.LibHighestFileNumber(PreviousEpubContent, new RegExp("OEBPS/Text/[0-9]{4}"), "OEBPS/Text/") + 1;
+            let PreviousEpubContentText = await prevOpfEntry.getData(new zip.TextWriter());
+            let PreviousEpubTocText = await prevNcxEntry.getData(new zip.TextWriter());
+            let PreviousEpubTocEpub3Text = await (PreviousEpubContent.find(a => a.filename == "OEBPS/toc.xhtml"))?.getData(new zip.TextWriter());
+            let PreviousContainerEntry = PreviousEpubContent.find(a => a.filename == "META-INF/container.xml");
+            let PreviousContainerText = PreviousContainerEntry ? await PreviousContainerEntry.getData(new zip.TextWriter()) : null;
 
-        let AddEpubImageFolder = AddEpubContent.filter(a => a.filename.match(new RegExp("OEBPS/Images/[0-9]{4}")));
-        let AddEpubImageFolderFilenames = AddEpubImageFolder.map(a => a = a.filename).sort();
-        let AddEpubTextFolder = AddEpubContent.filter(a => a.filename.match(new RegExp("OEBPS/Text/[0-9]{4}")));
-        let ImagenumberAddEpubIndex = 1;
-        let TextnumberAddEpub = 0;
-        let NewChapter = 0;
-        if (AddEpubTextFolder.filter( a => a.filename == "OEBPS/Text/0000_Information.xhtml").length != 0) {
-            TextnumberAddEpub++;
-        }
-        let AddEpubTextFile;
-        let AddEpubImageFile;
-        let PreviousEpubContentText = await PreviousEpubContent.filter( a => a.filename == "OEBPS/content.opf")[0].getData(new zip.TextWriter());
-        let PreviousEpubTocText = await PreviousEpubContent.filter( a => a.filename == "OEBPS/toc.ncx")[0].getData(new zip.TextWriter());
-        let PreviousEpubTocEpub3Text =  await (PreviousEpubContent.filter( a => a.filename == "OEBPS/toc.xhtml"))?.[0]?.getData(new zip.TextWriter());
-        let AddEpubContentText = await AddEpubContent.filter( a => a.filename == "OEBPS/content.opf")[0].getData(new zip.TextWriter());
-        let AddEpubTocText = await AddEpubContent.filter( a => a.filename == "OEBPS/toc.ncx")[0].getData(new zip.TextWriter());
+            let AddEpubContentText = await addOpfEntry.getData(new zip.TextWriter());
+            let AddEpubTocText = await addNcxEntry.getData(new zip.TextWriter());
+            let AddEpubTocEpub3Text = await (AddEpubContent.find(a => a.filename == "OEBPS/toc.xhtml"))?.getData(new zip.TextWriter());
 
-        let regex1, regex2, regex3, regex4, string1, string2, string3, string4;
-        // eslint-disable-next-line
-        while ((AddEpubTextFile = AddEpubTextFolder.filter(a => a.filename.match(new RegExp("^OEBPS/Text/" + ("0000"+TextnumberAddEpub).slice(-4)+".+\.xhtml")))).length != 0) {
+            let prevOpfDoc = Library.LibParseXml(PreviousEpubContentText);
+            let prevNcxDoc = Library.LibParseXml(PreviousEpubTocText);
+            let prevNavDoc = PreviousEpubTocEpub3Text != null ? Library.LibParseXml(PreviousEpubTocEpub3Text) : null;
+            let prevContainerDoc = PreviousContainerText != null ? Library.LibParseXml(PreviousContainerText) : null;
+            let addOpfDoc = Library.LibParseXml(AddEpubContentText);
+            let addNcxDoc = Library.LibParseXml(AddEpubTocText);
+            let addNavDoc = AddEpubTocEpub3Text != null ? Library.LibParseXml(AddEpubTocEpub3Text) : null;
 
-            AddEpubTextFile = AddEpubTextFile[0];
-            let AddEpubTextFilestring = await AddEpubTextFile.getData(new zip.TextWriter());
-            // eslint-disable-next-line
-            while ((AddEpubImageFile = AddEpubImageFolder.filter(a => a.filename == AddEpubImageFolderFilenames[ImagenumberAddEpubIndex])).length != 0) {
-                AddEpubImageFile = AddEpubImageFile[0];
-                let ImagenumberAddEpub = parseInt(AddEpubImageFile.filename.substring(13, 17));
-                if (AddEpubTextFilestring.search(AddEpubImageFile.filename.replace("OEBPS/", ""))==-1) {
+            if (!prevOpfDoc || !prevNcxDoc || !addOpfDoc || !addNcxDoc) {
+                throw new Error("Invalid XML in content.opf or toc.ncx while merging EPUB.");
+            }
+
+            let prevAllTextItems = Library.LibParseTextEntries(PreviousEpubContent);
+            let prevInfoItem = null;
+            for (let item of prevAllTextItems) {
+                if (await Library.LibIsInformationPageEntry(item.entry, prevOpfDoc, storyUrl)) {
+                    prevInfoItem = item;
                     break;
                 }
-                // eslint-disable-next-line
-                MergedEpubZip.add(AddEpubImageFile.filename.replace(("0000"+ImagenumberAddEpub).slice(-4),("0000"+ImagenumberPreviousEpub).slice(-4)),  new zip.BlobReader(await AddEpubImageFile.getData(new zip.BlobWriter())));
-                AddEpubTextFilestring = AddEpubTextFilestring.replace(AddEpubImageFile.filename.replace("OEBPS", ""), AddEpubImageFile.filename.replace("OEBPS", "").replace(("/Images/0000"+ImagenumberAddEpub).slice(-4), ("/Images/0000"+ImagenumberPreviousEpub).slice(-4)));
-                // eslint-disable-next-line
-                regex1 = new RegExp('<dc:source id="id.image'+(("0000"+ImagenumberAddEpub).slice(-4))+'">'+".+?<\/dc:source>");
-                regex2 = ("0000"+ImagenumberAddEpub).slice(-4);
-                string1 = "</metadata>";
-                string2 = ("0000"+ImagenumberPreviousEpub).slice(-4);
-                PreviousEpubContentText = Library.LibManipulateContentFromTO(AddEpubContentText, PreviousEpubContentText, regex1, string1, regex2, string2);
-                // eslint-disable-next-line
-                regex1 = new RegExp('<item href="Images\/'+(("0000"+ImagenumberAddEpub).slice(-4))+".+?\/>");
-                // eslint-disable-next-line
-                regex2 = new RegExp("Images\/"+(("0000"+ImagenumberAddEpub).slice(-4))+"");
-                // eslint-disable-next-line
-                regex3 = new RegExp('id="image'+(("0000"+ImagenumberAddEpub).slice(-4)));
-                string1 = "</manifest>";
-                string2 = "Images/"+(("0000"+ImagenumberPreviousEpub).slice(-4));
-                // eslint-disable-next-line
-                string3 = 'id="image'+(("0000"+ImagenumberPreviousEpub).slice(-4));
-                PreviousEpubContentText = Library.LibManipulateContentFromTO(AddEpubContentText, PreviousEpubContentText, regex1, string1, regex2, string2, regex3, string3);
-                ImagenumberAddEpubIndex++;
-                ImagenumberPreviousEpub++;
             }
-            let newChaptername = AddEpubTextFile.filename.replace(("0000"+TextnumberAddEpub).slice(-4),("0000"+TextnumberPreviousEpub).slice(-4));
-            MergedEpubZip.add(newChaptername, new zip.TextReader(AddEpubTextFilestring));
-            // eslint-disable-next-line
-            regex1 = new RegExp('<dc:source id="id.xhtml'+(("0000"+TextnumberAddEpub).slice(-4))+'">'+".+?<\/dc:source>");
-            regex2 = ("0000"+TextnumberAddEpub).slice(-4);
-            string1 = "</metadata>";
-            string2 = ("0000"+TextnumberPreviousEpub).slice(-4);
-            PreviousEpubContentText = Library.LibManipulateContentFromTO(AddEpubContentText, PreviousEpubContentText, regex1, string1, regex2, string2);
-            // eslint-disable-next-line
-            regex1 = new RegExp('<item href="Text\/'+(("0000"+TextnumberAddEpub).slice(-4))+".+?\/>");
-            // eslint-disable-next-line
-            regex2 = new RegExp("Text\/"+(("0000"+TextnumberAddEpub).slice(-4))+"");
-            // eslint-disable-next-line
-            regex3 = new RegExp('id="xhtml'+(("0000"+TextnumberAddEpub).slice(-4)));
-            string1 = "</manifest>";
-            string2 = "Text/"+(("0000"+TextnumberPreviousEpub).slice(-4));
-            // eslint-disable-next-line
-            string3 = 'id="xhtml'+(("0000"+TextnumberPreviousEpub).slice(-4));
-            PreviousEpubContentText = Library.LibManipulateContentFromTO(AddEpubContentText, PreviousEpubContentText, regex1, string1, regex2, string2, regex3, string3);
-            // eslint-disable-next-line
-            regex1 = new RegExp('<itemref idref="xhtml'+(("0000"+TextnumberAddEpub).slice(-4))+'"\/>');
-            regex2 = new RegExp("xhtml"+(("0000"+TextnumberAddEpub).slice(-4))+"");
-            string1 = "</spine>";
-            string2 = "xhtml"+(("0000"+TextnumberPreviousEpub).slice(-4));
-            PreviousEpubContentText = Library.LibManipulateContentFromTO(AddEpubContentText, PreviousEpubContentText, regex1, string1, regex2, string2);
-            // eslint-disable-next-line
-            regex1 = new RegExp('<navPoint id="body'+(("0000"+(TextnumberAddEpub+1)).slice(-4))+'".+?<\/navPoint>');
-            regex2 = new RegExp("body"+(("0000"+(TextnumberAddEpub+1)).slice(-4))+"");
-            // eslint-disable-next-line
-            regex3 = new RegExp('playOrder="'+(TextnumberAddEpub+1)+'"');
-            // eslint-disable-next-line
-            regex4 = new RegExp('<content src="'+AddEpubTextFile.filename.slice(6)+'"\/>');
-            string1 = "</navMap>";
-            string2 = "body"+(("0000"+(TextnumberPreviousEpub+1)).slice(-4));
-            // eslint-disable-next-line
-            string3 = 'playOrder="'+(TextnumberPreviousEpub+1)+'"';
-            // eslint-disable-next-line
-            string4 = '<content src="' + newChaptername.slice(6) + '"/>';
-            PreviousEpubTocText = Library.LibManipulateContentFromTO(AddEpubTocText, PreviousEpubTocText, regex1, string1, regex2, string2, regex3, string3, regex4, string4);
+            let prevChapterItems = prevAllTextItems.filter(item => prevInfoItem == null || item.entry.filename !== prevInfoItem.entry.filename);
+            let prevChapterCount = prevChapterItems.length;
+
+            let prevXhtmlCache = new Map();
+            if (useStandardizeFilenames && standardizeMode === "chapterAware") {
+                await Library.LibPopulateDetectedChapterNumbers(prevChapterItems, prevNavDoc, prevNcxDoc, prevXhtmlCache);
+            }
+
+            let addAllTextItems = Library.LibParseTextEntries(AddEpubContent);
+            let addInfoItem = null;
+            for (let item of addAllTextItems) {
+                if (await Library.LibIsInformationPageEntry(item.entry, addOpfDoc, storyUrl)) {
+                    addInfoItem = item;
+                    break;
+                }
+            }
+            let addTextEntries = addAllTextItems.filter(item => addInfoItem == null || item.entry.filename !== addInfoItem.entry.filename);
+            let addChapterCount = addTextEntries.length;
+
+            let addXhtmlCache = new Map();
+            if (useStandardizeFilenames && standardizeMode === "chapterAware") {
+                await Library.LibPopulateDetectedChapterNumbers(addTextEntries, addNavDoc, addNcxDoc, addXhtmlCache);
+            }
+
+            let addImageEntries = AddEpubContent
+                .filter(a => /^OEBPS\/Images\/[0-9]+/.test(a.filename))
+                .map(entry => {
+                    let digits = Library.LibExtractDigits(entry.filename, "OEBPS/Images/");
+                    return {
+                        entry,
+                        digits,
+                        num: parseInt(digits, 10),
+                        href: entry.filename.slice(6),
+                        suffix: entry.filename.substring("OEBPS/Images/".length + digits.length)
+                    };
+                })
+                .sort((a, b) => a.num - b.num);
+
+            let ImagenumberPreviousEpub = Library.LibHighestFileNumber(PreviousEpubContent, /^OEBPS\/Images\/[0-9]+/, "OEBPS/Images/") + 1;
+            let TextnumberPreviousEpub = Library.LibHighestFileNumber(PreviousEpubContent, /^OEBPS\/Text\/[0-9]+/, "OEBPS/Text/") + 1;
+
+            let totalChapterCount = prevChapterCount + addChapterCount;
+            let maxIndex = Math.max(0, TextnumberPreviousEpub + addChapterCount - 1);
+            let targetWidth = useDynamicPadding
+                ? util.paddingWidthForCount(Math.max(totalChapterCount, maxIndex))
+                : Math.max(4, String(maxIndex).length);
+
+            let {
+                filenameMap: prevFilenameMap,
+                hrefMap: prevHrefMap,
+                basenameMap: prevBasenameMap,
+                idMap: prevIdMap
+            } = Library.LibBuildTextRenamePlan(
+                prevChapterItems,
+                prevInfoItem,
+                prevOpfDoc,
+                targetWidth,
+                useStandardizeFilenames,
+                standardizeMode
+            );
+
+            Library.LibApplyOpfAndTocRenames(prevOpfDoc, prevNcxDoc, prevNavDoc, prevIdMap, prevHrefMap);
+
+            let MergedEpubWriter = new zip.BlobWriter("application/epub+zip");
+            let MergedEpubZip = new zip.ZipWriter(MergedEpubWriter, {useWebWorkers: false, compressionMethod: 8, extendedTimestamp: false});
+
+            let mimetypeEntry = PreviousEpubContent.find(a => a.filename == "mimetype");
+            if (mimetypeEntry) {
+                MergedEpubZip.add("mimetype", new zip.TextReader(await mimetypeEntry.getData(new zip.TextWriter())), {compressionMethod: 0});
+            }
+
+            let skipPrevious = new Set([
+                "mimetype",
+                "META-INF/container.xml",
+                "OEBPS/content.opf",
+                "OEBPS/toc.ncx",
+                "OEBPS/toc.xhtml"
+            ]);
+            for (let element of PreviousEpubContent) {
+                if (skipPrevious.has(element.filename)) {
+                    continue;
+                }
+                let targetFilename = prevFilenameMap.get(element.filename) || element.filename;
+                if (/^OEBPS\/Text\/.*\.xhtml$/i.test(element.filename)) {
+                    let xhtmlText = prevXhtmlCache.has(element.filename)
+                        ? prevXhtmlCache.get(element.filename)
+                        : await element.getData(new zip.TextWriter());
+                    xhtmlText = Library.LibNormalizeXmlDeclaration(xhtmlText);
+                    xhtmlText = Library.LibRewriteXhtmlChapterLinks(xhtmlText, prevBasenameMap);
+                    MergedEpubZip.add(targetFilename, new zip.TextReader(xhtmlText));
+                } else {
+                    MergedEpubZip.add(targetFilename, new zip.BlobReader(await element.getData(new zip.BlobWriter())));
+                }
+            }
+
+            if (PreviousContainerEntry) {
+                let outContainer = prevContainerDoc != null
+                    ? Library.LibSerializeXml(prevContainerDoc, false)
+                    : Library.LibNormalizeXmlDeclaration(PreviousContainerText);
+                MergedEpubZip.add("META-INF/container.xml", new zip.TextReader(outContainer));
+            }
+
+            let addChapterPlans = [];
+            let addBasenameMap = new Map();
+            let addHrefMap = new Map();
+            let planPrevIdx = TextnumberPreviousEpub;
+            let planOrdinal = prevChapterCount + 1;
+            for (let item of addTextEntries) {
+                let newDigits = util.zeroPad(planPrevIdx, targetWidth);
+                let newChaptername = useStandardizeFilenames
+                    ? Library.LibFormatStandardizedChapterName(newDigits, planOrdinal, standardizeMode, item.detectedChapterNumber)
+                    : "OEBPS/Text/" + newDigits + item.suffix;
+                addChapterPlans.push({
+                    entry: item.entry,
+                    addDigits: item.digits,
+                    newDigits,
+                    newChaptername
+                });
+                addBasenameMap.set(item.entry.filename.slice("OEBPS/Text/".length), newChaptername.slice("OEBPS/Text/".length));
+                addHrefMap.set(item.entry.filename.slice(6), newChaptername.slice(6));
+                planPrevIdx++;
+                planOrdinal++;
+            }
+
+            let prevMetadata = prevOpfDoc.getElementsByTagNameNS("*", "metadata")[0];
+            let prevManifest = prevOpfDoc.getElementsByTagNameNS("*", "manifest")[0];
+            let prevSpine = prevOpfDoc.getElementsByTagNameNS("*", "spine")[0];
+            let addOpfSources = [...addOpfDoc.getElementsByTagNameNS("*", "source")];
+            let addOpfItems = [...addOpfDoc.getElementsByTagNameNS("*", "item")];
+            let addOpfItemrefs = [...addOpfDoc.getElementsByTagNameNS("*", "itemref")];
+
+            let mergedImageMap = new Map();
+            let NewChapter = 0;
+
+            for (let plan of addChapterPlans) {
+                let AddEpubTextFile = plan.entry;
+                let addDigits = plan.addDigits;
+                let newDigits = plan.newDigits;
+                let newChaptername = plan.newChaptername;
+                let AddEpubTextFilestring = addXhtmlCache.has(AddEpubTextFile.filename)
+                    ? addXhtmlCache.get(AddEpubTextFile.filename)
+                    : await AddEpubTextFile.getData(new zip.TextWriter());
+                AddEpubTextFilestring = Library.LibNormalizeXmlDeclaration(AddEpubTextFilestring);
+                AddEpubTextFilestring = Library.LibRewriteXhtmlChapterLinks(AddEpubTextFilestring, addBasenameMap);
+
+                let referencedImageHrefs = new Set();
+                for (let m of AddEpubTextFilestring.matchAll(/(?:src|xlink:href|href)="((?:\.\.\/|\/)?)(Images\/[^"#]+)(?:#[^"]*)?"/g)) {
+                    referencedImageHrefs.add(m[2]);
+                }
+                let chapterImageMap = new Map();
+                for (let imgInfo of addImageEntries) {
+                    if (!referencedImageHrefs.has(imgInfo.href)) {
+                        continue;
+                    }
+                    if (!mergedImageMap.has(imgInfo.href)) {
+                        let newImgDigits = util.zeroPad(ImagenumberPreviousEpub++, 4);
+                        let newImgFilename = "OEBPS/Images/" + newImgDigits + imgInfo.suffix;
+                        let newImgHref = newImgFilename.slice(6);
+                        MergedEpubZip.add(newImgFilename, new zip.BlobReader(await imgInfo.entry.getData(new zip.BlobWriter())));
+
+                        if (prevManifest != null) {
+                            let oldImgItem = addOpfItems.find(el => el.getAttribute("href") === imgInfo.href);
+                            let oldImgId = oldImgItem?.getAttribute("id") || ("image" + imgInfo.digits);
+                            let newImgId = "image" + newImgDigits;
+
+                            if (prevMetadata != null) {
+                                let oldImgSource = addOpfSources.find(el => el.getAttribute("id") === "id." + oldImgId);
+                                if (oldImgSource) {
+                                    let clonedImgSource = prevOpfDoc.importNode(oldImgSource, true);
+                                    clonedImgSource.setAttribute("id", "id." + newImgId);
+                                    prevMetadata.appendChild(clonedImgSource);
+                                }
+                            }
+                            if (oldImgItem) {
+                                let clonedImgItem = prevOpfDoc.importNode(oldImgItem, true);
+                                clonedImgItem.setAttribute("id", newImgId);
+                                clonedImgItem.setAttribute("href", newImgHref);
+                                prevManifest.appendChild(clonedImgItem);
+                            }
+                        }
+                        mergedImageMap.set(imgInfo.href, newImgHref);
+                    }
+                    chapterImageMap.set(imgInfo.href, mergedImageMap.get(imgInfo.href));
+                }
+                AddEpubTextFilestring = Library.LibRewriteXhtmlImageLinks(AddEpubTextFilestring, chapterImageMap);
+
+                MergedEpubZip.add(newChaptername, new zip.TextReader(AddEpubTextFilestring));
+
+                let addHref = AddEpubTextFile.filename.slice(6);
+                let newHref = newChaptername.slice(6);
+                let oldItem = addOpfItems.find(el => el.getAttribute("href") === addHref);
+                let oldId = oldItem?.getAttribute("id") || ("xhtml" + addDigits);
+                let newId = "xhtml" + newDigits;
+
+                if (prevMetadata != null) {
+                    let oldSource = addOpfSources.find(el => el.getAttribute("id") === "id." + oldId);
+                    if (oldSource) {
+                        let clonedSource = prevOpfDoc.importNode(oldSource, true);
+                        clonedSource.setAttribute("id", "id." + newId);
+                        prevMetadata.appendChild(clonedSource);
+                    }
+                }
+                if (oldItem && prevManifest != null) {
+                    let clonedItem = prevOpfDoc.importNode(oldItem, true);
+                    clonedItem.setAttribute("id", newId);
+                    clonedItem.setAttribute("href", newHref);
+                    prevManifest.appendChild(clonedItem);
+                }
+                let oldItemref = addOpfItemrefs.find(el => el.getAttribute("idref") === oldId);
+                if (oldItemref && prevSpine != null) {
+                    let clonedItemref = prevOpfDoc.importNode(oldItemref, true);
+                    clonedItemref.setAttribute("idref", newId);
+                    prevSpine.appendChild(clonedItemref);
+                }
+
+                TextnumberPreviousEpub++;
+                NewChapter++;
+            }
+
+            let remappedNavPoints = [];
+            let maxBodyId = 0;
+            for (let np of prevNcxDoc.getElementsByTagNameNS("*", "navPoint")) {
+                let idMatch = np.getAttribute("id")?.match(/^body([0-9]+)$/);
+                if (idMatch) {
+                    maxBodyId = Math.max(maxBodyId, parseInt(idMatch[1], 10));
+                }
+            }
+            let maxPlayOrder = 0;
+            for (let np of prevNcxDoc.getElementsByTagNameNS("*", "navPoint")) {
+                let po = parseInt(np.getAttribute("playOrder"), 10);
+                if (!isNaN(po)) {
+                    maxPlayOrder = Math.max(maxPlayOrder, po);
+                }
+            }
+            let prevContents = [...prevNcxDoc.getElementsByTagNameNS("*", "content")];
+            let lastExistingSrc = prevContents.length > 0 ? prevContents[prevContents.length - 1].getAttribute("src") : null;
+            let state = {
+                nextBodyId: Math.max(maxBodyId + 1, 1),
+                playOrder: maxPlayOrder,
+                lastSrc: lastExistingSrc
+            };
+
+            let prevNavMap = prevNcxDoc.getElementsByTagNameNS("*", "navMap")[0];
+            let addNavMap = addNcxDoc.getElementsByTagNameNS("*", "navMap")[0];
+            if (prevNavMap && addNavMap) {
+                for (let topNavPoint of [...addNavMap.children].filter(el => el.localName === "navPoint")) {
+                    let mappedNodes = Library.LibRemapNavPointNode(topNavPoint, prevNcxDoc, addHrefMap, state);
+                    for (let node of mappedNodes) {
+                        prevNavMap.appendChild(node);
+                        remappedNavPoints.push(node);
+                    }
+                }
+            }
+
             if (PreviousEpubTocEpub3Text != null) {
-                string1 = "</ol></nav>";
-                regex2 = new RegExp(".+<text>");
-                regex3 = new RegExp("</text>.+");
-                string2 = "<li><a href=\""+ newChaptername.slice(6) + "\">"+AddEpubTocText.match(regex1)[0].replace(regex2, "").replace(regex3, "")+"</a></li>";
-                PreviousEpubTocEpub3Text = PreviousEpubTocEpub3Text.replace(string1, string2+string1);
+                if (prevNavDoc != null) {
+                    let prevNav = [...prevNavDoc.getElementsByTagNameNS("*", "nav")]
+                        .find(n => n.getAttribute("epub:type") === "toc" || n.getAttributeNS("http://www.idpf.org/2007/ops", "type") === "toc")
+                        || prevNavDoc.getElementsByTagNameNS("*", "nav")[0];
+                    let prevNavOl = prevNav ? [...prevNav.children].find(el => el.localName === "ol") : null;
+                    if (prevNav && !prevNavOl) {
+                        let ns = prevNavDoc.documentElement.namespaceURI || "http://www.w3.org/1999/xhtml";
+                        prevNavOl = prevNavDoc.createElementNS(ns, "ol");
+                        prevNav.appendChild(prevNavOl);
+                    }
+                    if (prevNavOl) {
+                        let addNav = addNavDoc
+                            ? ([...addNavDoc.getElementsByTagNameNS("*", "nav")]
+                                .find(n => n.getAttribute("epub:type") === "toc" || n.getAttributeNS("http://www.idpf.org/2007/ops", "type") === "toc")
+                                || addNavDoc.getElementsByTagNameNS("*", "nav")[0])
+                            : null;
+                        let addNavOl = addNav ? [...addNav.children].find(el => el.localName === "ol") : null;
+
+                        if (addNavOl) {
+                            for (let topLi of [...addNavOl.children].filter(el => el.localName === "li")) {
+                                for (let newLi of Library.LibRemapNavListItem(topLi, prevNavDoc, addHrefMap)) {
+                                    prevNavOl.appendChild(newLi);
+                                }
+                            }
+                        } else {
+                            for (let np of remappedNavPoints) {
+                                prevNavOl.appendChild(Library.LibBuildNavListFromNavPoint(np, prevNavDoc));
+                            }
+                        }
+                    }
+                    PreviousEpubTocEpub3Text = Library.LibSerializeXml(prevNavDoc, true);
+                } else if (prevHrefMap.size > 0 || remappedNavPoints.length > 0) {
+                    if (prevHrefMap.size > 0) {
+                        PreviousEpubTocEpub3Text = PreviousEpubTocEpub3Text.replace(/href="([^"#]+)(#[^"]*)?"/g, (full, href, frag) => {
+                            let mapped = prevHrefMap.get(href);
+                            return mapped ? `href="${mapped}${frag || ""}"` : full;
+                        });
+                    }
+                    if (remappedNavPoints.length > 0) {
+                        let esc = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+                        let links = [];
+                        for (let np of remappedNavPoints) {
+                            Library.LibCollectFallbackNavLinks(np, links);
+                        }
+                        let listItems = links.map(item => `<li><a href="${esc(item.href)}">${esc(item.text)}</a></li>`);
+                        if (/(\r?\n)([ \t]*)<\/ol>(\s*)<\/nav>/.test(PreviousEpubTocEpub3Text)) {
+                            PreviousEpubTocEpub3Text = PreviousEpubTocEpub3Text.replace(/(\r?\n)([ \t]*)<\/ol>(\s*)<\/nav>/, (_, nl, olIndent, between) => {
+                                let joined = listItems.map(li => `${nl}${olIndent}  ${li}`).join("");
+                                return `${joined}${nl}${olIndent}</ol>${between}</nav>`;
+                            });
+                        } else {
+                            let joined = listItems.join("");
+                            PreviousEpubTocEpub3Text = PreviousEpubTocEpub3Text.replace(/<\/ol>\s*<\/nav>/, (match) => `${joined}${match}`);
+                        }
+                    }
+                    PreviousEpubTocEpub3Text = Library.LibNormalizeXmlDeclaration(PreviousEpubTocEpub3Text);
+                }
             }
-            TextnumberPreviousEpub++;
-            TextnumberAddEpub++;
-            NewChapter++;
+
+            PreviousEpubContentText = Library.LibSerializeXml(prevOpfDoc, false);
+            PreviousEpubTocText = Library.LibSerializeXml(prevNcxDoc, false);
+
+            MergedEpubZip.add("OEBPS/content.opf", new zip.TextReader(PreviousEpubContentText));
+            MergedEpubZip.add("OEBPS/toc.ncx", new zip.TextReader(PreviousEpubTocText));
+            if (PreviousEpubTocEpub3Text != null) {
+                MergedEpubZip.add("OEBPS/toc.xhtml", new zip.TextReader(PreviousEpubTocEpub3Text));
+            }
+            let content = await MergedEpubZip.close();
+            Library.LibHandleUpdate(-1, content, storyUrl, await Library.LibGetFromStorage("LibFilename" + LibidURL), LibidURL, NewChapter);
+            return content;
+        } finally {
+            await PreviousEpubZip.close?.();
+            await AddEpubZip.close?.();
         }
-        MergedEpubZip.add("OEBPS/content.opf", new zip.TextReader(PreviousEpubContentText));
-        MergedEpubZip.add("OEBPS/toc.ncx", new zip.TextReader(PreviousEpubTocText));
-        if (PreviousEpubTocEpub3Text != null) {
-            MergedEpubZip.add("OEBPS/toc.xhtml", new zip.TextReader(PreviousEpubTocEpub3Text));
-        }
-        let content = await MergedEpubZip.close();
-        Library.LibHandleUpdate(-1, content, await Library.LibGetFromStorage("LibStoryURL" + LibidURL), await Library.LibGetFromStorage("LibFilename" + LibidURL), LibidURL, NewChapter);
-        return content;
     }
 
     static LibManipulateContentFromTO(ContentFrom = "", ContentTo = "", regexFrom1 = "", stringTo1 = "", regexFrom2 = "", stringTo2 = "", regexFrom3 = "", stringTo3 = "", regexFrom4 = "", stringTo4 = "") {
@@ -350,6 +1210,7 @@ class Library { // eslint-disable-line no-unused-vars
             LibRenderString += "<label data-libbuttonid='LibImportLibraryButton' data-libepubid='' id='LibImportLibraryLabel' for='LibImportLibraryFile' style='cursor: pointer;'>";
             LibRenderString += "<button id='LibImportLibraryButton' style='pointer-events: none;'>"+document.getElementById("LibTemplateImportEpubButton").innerHTML+"</button></label>";
             LibRenderString += "<input type='file' data-libepubid='LibImportLibrary' id='LibImportLibraryFile' hidden>";
+            LibRenderString += "<button id='libstandardizeall'>"+document.getElementById("LibTemplateStandardizeLibrary").innerHTML+"</button>";
             LibRenderString += "<br>";
             LibRenderString += "<p>"+document.getElementById("LibTemplateUploadEpubFileLabel").innerHTML+"</p>";
             LibRenderString += "<label data-libbuttonid='LibUploadEpubButton' data-libepubid='' id='LibUploadEpubLabel' for='LibEpubNewUploadFile' style='cursor: pointer;'>";
@@ -469,6 +1330,7 @@ class Library { // eslint-disable-line no-unused-vars
                 document.getElementById("LibImportLibraryLabel").addEventListener("mouseover", function() {Library.LibMouseoverButtonUpload(this);});
                 document.getElementById("LibImportLibraryLabel").addEventListener("mouseout", function() {Library.LibMouseoutButtonUpload(this);});
                 document.getElementById("LibImportLibraryFile").addEventListener("change", function() {Library.LibHandelImport(this);});
+                document.getElementById("libstandardizeall").addEventListener("click", function() {Library.LibNormalizeAll();});
                 document.getElementById("LibUploadEpubLabel").addEventListener("mouseover", function() {Library.LibMouseoverButtonUpload(this);});
                 document.getElementById("LibUploadEpubLabel").addEventListener("mouseout", function() {Library.LibMouseoutButtonUpload(this);});
                 document.getElementById("LibEpubNewUploadFile").addEventListener("change", function() {Library.LibHandleUpdate(this, -1, "", "", -1);});

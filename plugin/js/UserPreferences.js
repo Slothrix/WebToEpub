@@ -121,6 +121,9 @@ class UserPreferences { // eslint-disable-line no-unused-vars
         this.useFullTitle = this.addPreference("useFullTitle", "useFullTitleAsFileNameCheckbox", false);
         this.removeIllegalCharacterFromFilenameOnDownload = this.addPreference("removeIllegalCharacterFromFilenameOnDownload", "removeIllegalCharacterFromFilenameOnDownloadCheckbox", false);
         this.addInformationPage = this.addPreference("addInformationPage", "addInformationPageToEpubCheckbox", true);
+        this.standardizeFilenames = this.addPreference("standardizeFilenames", "standardizeFilenamesCheckbox", false);
+        this.standardizeFilenamesMode = this.addPreference("standardizeFilenamesMode", "standardizeFilenamesMode", "incremental");
+        this.dynamicPadding = this.addPreference("dynamicPadding", "dynamicPaddingCheckbox", false);
         this.lesstags = this.addPreference("lesstags", "lesstagsCheckbox", true);
         this.autosearchmetadata = this.addPreference("autosearchmetadata", "autosearchmetadataCheckbox", false);
         this.noAdditionalMetadata = this.addPreference("noAdditionalMetadata", "noAdditionalMetadataCheckbox", true);
@@ -175,6 +178,7 @@ class UserPreferences { // eslint-disable-line no-unused-vars
             p.readFromUi();
         }
 
+        UserPreferences.updateStandardizeFilenamesUi();
         this.writeToLocalStorage();
         this.notifyObserversOfChange();
     }
@@ -190,6 +194,15 @@ class UserPreferences { // eslint-disable-line no-unused-vars
             p.writeToUi();
         }
         UserPreferences.SetTheme();
+        UserPreferences.updateStandardizeFilenamesUi();
+    }
+
+    static updateStandardizeFilenamesUi() {
+        let checkbox = document.getElementById("standardizeFilenamesCheckbox");
+        let modeSelect = document.getElementById("standardizeFilenamesMode");
+        if (checkbox && modeSelect) {
+            modeSelect.hidden = !checkbox.checked;
+        }
     }
 
     hookupUi() {

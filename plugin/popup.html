@@ -175,6 +175,7 @@
                                 <td colspan="2"><button id="LibTemplateClearLibrary">__MSG_button_Lib_Template_Clear_Library__</button></td>
                                 <td colspan="2"><button id="LibTemplateExportLibrary">__MSG_button_Lib_Template_Export_Library__</button></td>
                                 <td colspan="2"><button id="LibTemplateImportEpubButton">__MSG_button_Lib_Template_Import_Library__</button></td>
+                                <td colspan="2"><button id="LibTemplateStandardizeLibrary">__MSG_button_Lib_Template_Rebuild_Library__</button></td>
                                 <td colspan="2"><button id="LibTemplateAddListToLibrary">__MSG_button_Lib_Template_Add_List_To_Library__</button></td>
                                 <td colspan="2"><button id="LibTemplateAddListToLibraryPaused">__MSG_button_Lib_Template_Add_List_To_Library_Paused__</button></td>
                             </tr>
@@ -469,6 +470,20 @@
                     <tr id="addInformationPageToEpub">
                         <td><input id="addInformationPageToEpubCheckbox" type="checkbox" name="addInformationPageToEpubCheckbox" value="true"></td>
                         <td>__MSG_label_Add_Information_Page_To_Epub__</td>
+                    </tr>
+                    <tr id="standardizeFilenamesRow">
+                        <td><input id="standardizeFilenamesCheckbox" type="checkbox" name="standardizeFilenamesCheckbox" value="true"></td>
+                        <td>
+                            <span class="i18n">__MSG_label_Standardize_Filenames__</span>
+                            <select id="standardizeFilenamesMode" name="standardizeFilenamesMode" style="margin-left: 8px; width: auto;" hidden="hidden">
+                                <option value="incremental" selected="selected">__MSG_option_Standardize_Filenames_Incremental__</option>
+                                <option value="chapterAware">__MSG_option_Standardize_Filenames_Chapter_Aware__</option>
+                            </select>
+                        </td>
+                    </tr>
+                    <tr id="dynamicPaddingRow">
+                        <td><input id="dynamicPaddingCheckbox" type="checkbox" name="dynamicPaddingCheckbox" value="true"></td>
+                        <td>__MSG_label_Dynamic_Padding__</td>
                     </tr>
                     <tr id="chaptersPageInChapterListRow">
                         <td><input id="chaptersPageInChapterListCheckbox" type="checkbox" name="chaptersPageInChapterListbox" value="false"></td>

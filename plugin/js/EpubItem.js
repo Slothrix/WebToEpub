@@ -15,19 +15,56 @@ class EpubItem {
         this.sourceUrl = sourceUrl;
         this.isInSpine = true;
         this.chapterTitle = null;
+        this.indexPadWidth = 4;
+        this.standardizeFilename = false;
+        this.standardizeFilenamesMode = "incremental";
+        this.chapterNumber = null;
+        this.detectedChapterNumber = null;
+        this.sourceTitle = null;
+        this.isInformationPage = false;
     }
 
     setIndex(index) {
         this.index = index;
     }
 
+    getHeaderTexts(tagName = "h1") {
+        let headers = [];
+        let targetTag = tagName.toLowerCase();
+        if (this.nodes != null) {
+            for (let n of this.nodes) {
+                if (n.nodeType === Node.ELEMENT_NODE) {
+                    if (n.tagName.toLowerCase() === targetTag) {
+                        headers.push(n.textContent);
+                    }
+                    for (let h of n.querySelectorAll(targetTag)) {
+                        headers.push(h.textContent);
+                    }
+                }
+            }
+        }
+        return headers;
+    }
+
     // name of the item in the zip.
     getZipHref() {
-        return util.makeStorageFileName("OEBPS/Text/", this.index, this.chapterTitle, "xhtml");
+        let padWidth = this.indexPadWidth ?? 4;
+        if (this.standardizeFilename && !this.isInformationPage) {
+            let prefix = "OEBPS/Text/" + util.zeroPad(this.index, padWidth);
+            if (this.standardizeFilenamesMode === "chapterAware") {
+                if (this.detectedChapterNumber != null && this.detectedChapterNumber !== "") {
+                    return prefix + "_" + this.detectedChapterNumber + "_.xhtml";
+                }
+                return prefix + "_.xhtml";
+            }
+            let num = this.chapterNumber ?? (this.index + 1);
+            return prefix + "_" + num + "_.xhtml";
+        }
+        return util.makeStorageFileName("OEBPS/Text/", this.index, this.chapterTitle, "xhtml", padWidth);
     }
 
     getId() {
-        return "xhtml" + util.zeroPad(this.index);
+        return "xhtml" + util.zeroPad(this.index, this.indexPadWidth ?? 4);
     }
 
     getMediaType() {

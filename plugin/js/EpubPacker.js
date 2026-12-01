@@ -59,11 +59,11 @@ class EpubPacker {
     addRequiredFiles(zipFile) {
         zipFile.add("mimetype",  new zip.TextReader("application/epub+zip"),{compressionMethod: 0});
         zipFile.add("META-INF/container.xml",
-            new zip.TextReader("<?xml version=\"1.0\"?>" +
-            "<container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\">" +
-                "<rootfiles>" +
-                    "<rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/>" +
-                "</rootfiles>" +
+            new zip.TextReader("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
+            "<container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\">\n" +
+            "  <rootfiles>\n" +
+            "    <rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/>\n" +
+            "  </rootfiles>\n" +
             "</container>")
         );
     }
@@ -78,7 +78,8 @@ class EpubPacker {
         this.buildSpine(opf, ns, epubItemSupplier);
         this.buildGuide(opf, ns, epubItemSupplier);
 
-        return util.xmlToString(opf);
+        EpubPacker.formatXmlDocument(opf);
+        return util.xmlToString(opf).replace(/^(<\?xml[^?]*\?>)\s*/i, "$1\n");
     }
 
     buildMetaData(opf, epubItemSupplier) {
@@ -260,7 +261,8 @@ class EpubPacker {
         let depth = this.buildNavMap(ncx, ns, epubItemSupplier);
         this.populateHead(head, ns, depth);
 
-        return util.xmlToString(ncx);
+        EpubPacker.formatXmlDocument(ncx);
+        return util.xmlToString(ncx).replace(/^(<\?xml[^?]*\?>)\s*/i, "$1\n");
     }
 
     buildNavigationDocument(epubItemSupplier) {
@@ -277,7 +279,94 @@ class EpubPacker {
         nav.setAttribute("epub:type", "toc");
         nav.setAttribute("id", "toc");
         this.populateNavElement(nav, ns, epubItemSupplier);
-        return util.xmlToString(navDoc);
+        EpubPacker.formatNavigationDocument(navDoc);
+        return util.xmlToString(navDoc)
+            .replace(/^(<\?xml[^?]*\?>)\s*/i, "$1\n")
+            .replace(/((?:^|\n)<!DOCTYPE[^>]*>)\s*/i, "$1\n");
+    }
+
+    static formatXmlDocument(doc) {
+        if (doc?.documentElement == null) {
+            return;
+        }
+        EpubPacker.stripXmlWhitespace(doc.documentElement);
+        EpubPacker.indentXmlElement(doc.documentElement, "");
+    }
+
+    static stripXmlWhitespace(element) {
+        if (element.children.length === 0) {
+            return;
+        }
+        for (let node of [...element.childNodes]) {
+            if (node.nodeType === Node.TEXT_NODE && !/\S/.test(node.nodeValue)) {
+                node.remove();
+            } else if (node.nodeType === Node.ELEMENT_NODE) {
+                EpubPacker.stripXmlWhitespace(node);
+            }
+        }
+    }
+
+    static indentXmlElement(element, indent) {
+        let children = [...element.children];
+        if (children.length === 0) {
+            return;
+        }
+        let childIndent = indent + "  ";
+        for (let child of children) {
+            element.insertBefore(element.ownerDocument.createTextNode("\n" + childIndent), child);
+            EpubPacker.indentXmlElement(child, childIndent);
+        }
+        element.appendChild(element.ownerDocument.createTextNode("\n" + indent));
+    }
+
+    static formatNavigationDocument(navDoc) {
+        let html = navDoc.documentElement;
+        let head = html.querySelector("head");
+        let body = html.querySelector("body");
+        if (head && body) {
+            EpubPacker.stripInterElementWhitespace(html);
+            html.insertBefore(navDoc.createTextNode("\n"), head);
+            html.insertBefore(navDoc.createTextNode("\n"), body);
+            html.appendChild(navDoc.createTextNode("\n"));
+            EpubPacker.indentElementChildren(head, "  ", "");
+            EpubPacker.indentElementChildren(body, "  ", "");
+        }
+    }
+
+    static stripInterElementWhitespace(element) {
+        let tag = element.tagName.toLowerCase();
+        if (tag === "a" || tag === "title" || tag === "span" || tag === "b" || tag === "i" || tag === "em" || tag === "strong") {
+            return;
+        }
+        for (let node of [...element.childNodes]) {
+            if (node.nodeType === Node.TEXT_NODE && !/\S/.test(node.nodeValue)) {
+                node.remove();
+            } else if (node.nodeType === Node.ELEMENT_NODE) {
+                EpubPacker.stripInterElementWhitespace(node);
+            }
+        }
+    }
+
+    static indentElementChildren(parent, childIndent, closingIndent) {
+        let children = [...parent.children];
+        if (children.length === 0) {
+            return;
+        }
+        for (let child of children) {
+            parent.insertBefore(parent.ownerDocument.createTextNode("\n" + childIndent), child);
+            let tag = child.tagName.toLowerCase();
+            if (tag === "nav" || tag === "ol") {
+                EpubPacker.indentElementChildren(child, childIndent + "  ", childIndent);
+            } else if (tag === "li") {
+                let nestedOl = [...child.children].find(c => c.tagName.toLowerCase() === "ol");
+                if (nestedOl) {
+                    child.insertBefore(child.ownerDocument.createTextNode("\n" + childIndent + "  "), nestedOl);
+                    EpubPacker.indentElementChildren(nestedOl, childIndent + "    ", childIndent + "  ");
+                    child.appendChild(child.ownerDocument.createTextNode("\n" + childIndent));
+                }
+            }
+        }
+        parent.appendChild(parent.ownerDocument.createTextNode("\n" + closingIndent));
     }
 
     addDocType(navDoc) {

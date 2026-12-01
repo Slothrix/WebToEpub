@@ -688,11 +688,12 @@ const util = (function() {
     }
 
     function addXmlDeclarationToStart(dom) {
-        // As JavaScript doesn't support this directly, need to do a dirty hack using
-        // a processing instruction
-        // see https://bugzilla.mozilla.org/show_bug.cgi?id=318086
+        let first = dom.childNodes[0];
+        if (first && first.nodeType === Node.PROCESSING_INSTRUCTION_NODE && first.target === "xml") {
+            return;
+        }
         let declaration = dom.createProcessingInstruction("xml", "version=\"1.0\" encoding=\"utf-8\"");
-        dom.insertBefore(declaration, dom.childNodes[0]);
+        dom.insertBefore(declaration, first || null);
     }
 
     function addXhtmlDocTypeToStart(dom) {
@@ -740,14 +741,197 @@ const util = (function() {
     }
 
     function xmlToString(dom) {
-        addXmlDeclarationToStart(dom);
-        return new XMLSerializer().serializeToString(dom);
+        let xml = new XMLSerializer().serializeToString(dom);
+        xml = xml.replace(/^(?:\s*<\?xml\b[^?]*\?>)+/i, "");
+        return "<?xml version=\"1.0\" encoding=\"utf-8\"?>" + xml;
     }
 
-    function zeroPad(num) {
-        let padded = "000" + num;
-        padded = padded.substring(padded.length - 4, padded.length);
-        return padded;
+    function zeroPad(num, width = 4) {
+        return String(num).padStart(width, "0");
+    }
+
+    function paddingWidthForCount(count) {
+        let n = Math.max(0, parseInt(count, 10) || 0);
+        return Math.max(2, String(n).length + 1);
+    }
+
+    function normalizeFullWidthNumbers(text) {
+        return text
+            .replace(/[\uFF10-\uFF19]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFF10 + 0x30))
+            .replace(/\uFF0E/g, ".");
+    }
+
+    function parseRomanNumeral(str) {
+        if (!str || str !== str.toUpperCase()) {
+            return null;
+        }
+        if (!/^M{0,4}(CM|CD|D?C{0,3})(XC|XL|L?X{0,3})(IX|IV|V?I{0,3})$/.test(str)) {
+            return null;
+        }
+        let values = { I: 1, V: 5, X: 10, L: 50, C: 100, D: 500, M: 1000 };
+        let total = 0;
+        for (let i = 0; i < str.length; i++) {
+            let curr = values[str[i]];
+            let next = values[str[i + 1]] || 0;
+            total += curr < next ? -curr : curr;
+        }
+        return total > 0 ? String(total) : null;
+    }
+
+    function parseChineseNumeral(str) {
+        if (!str) {
+            return null;
+        }
+        let digitMap = {
+            "零": 0, "〇": 0,
+            "一": 1, "壹": 1, "弌": 1,
+            "二": 2, "貳": 2, "贰": 2, "弍": 2, "两": 2, "兩": 2,
+            "三": 3, "參": 3, "叁": 3, "弎": 3,
+            "四": 4, "肆": 4,
+            "五": 5, "伍": 5,
+            "六": 6, "陸": 6,
+            "七": 7, "柒": 7,
+            "八": 8, "捌": 8,
+            "九": 9, "玖": 9
+        };
+        let smallUnits = { "十": 10, "拾": 10, "百": 100, "佰": 100, "千": 1000, "仟": 1000 };
+        let shortcutUnits = { "廿": 20, "卅": 30 };
+        let bigUnits = { "万": 10000, "萬": 10000, "亿": 100000000, "億": 100000000 };
+
+        let hasUnit = [...str].some(ch =>
+            Object.prototype.hasOwnProperty.call(smallUnits, ch) ||
+            Object.prototype.hasOwnProperty.call(shortcutUnits, ch) ||
+            Object.prototype.hasOwnProperty.call(bigUnits, ch)
+        );
+
+        if (!hasUnit) {
+            let digits = "";
+            for (let ch of str) {
+                if (!Object.prototype.hasOwnProperty.call(digitMap, ch)) {
+                    return null;
+                }
+                digits += String(digitMap[ch]);
+            }
+            return digits.length > 0 ? String(parseInt(digits, 10)) : null;
+        }
+
+        let total = 0;
+        let section = 0;
+        let currentDigit = 0;
+        let hasDigit = false;
+        let sawZero = false;
+
+        for (let ch of str) {
+            if (Object.prototype.hasOwnProperty.call(digitMap, ch)) {
+                if (hasDigit && currentDigit !== 0) {
+                    return null;
+                }
+                currentDigit = digitMap[ch];
+                hasDigit = true;
+                if (currentDigit === 0) {
+                    sawZero = true;
+                }
+            } else if (Object.prototype.hasOwnProperty.call(smallUnits, ch)) {
+                let unit = smallUnits[ch];
+                let val = hasDigit ? currentDigit : 1;
+                section += val * unit;
+                currentDigit = 0;
+                hasDigit = false;
+                sawZero = false;
+            } else if (Object.prototype.hasOwnProperty.call(shortcutUnits, ch)) {
+                if (hasDigit) {
+                    return null;
+                }
+                section += shortcutUnits[ch];
+                currentDigit = 0;
+                hasDigit = false;
+                sawZero = false;
+            } else if (Object.prototype.hasOwnProperty.call(bigUnits, ch)) {
+                let bigUnit = bigUnits[ch];
+                section += currentDigit;
+                total += (section === 0 && !hasDigit && !sawZero ? 1 : section) * bigUnit;
+                section = 0;
+                currentDigit = 0;
+                hasDigit = false;
+                sawZero = false;
+            } else {
+                return null;
+            }
+        }
+        return String(total + section + currentDigit);
+    }
+
+    function parseChapterNumberToken(rawToken) {
+        if (!rawToken) {
+            return null;
+        }
+        let normalized = normalizeFullWidthNumbers(rawToken.trim());
+        if (/^\d+(?:\.\d+)?$/.test(normalized)) {
+            let parts = normalized.split(".");
+            let intPart = String(parseInt(parts[0], 10));
+            return parts.length > 1 ? intPart + "." + parts[1] : intPart;
+        }
+        let roman = parseRomanNumeral(normalized);
+        if (roman !== null) {
+            return roman;
+        }
+        return parseChineseNumeral(normalized);
+    }
+
+    function extractChapterNumberFromText(text) {
+        if (isNullOrEmpty(text)) {
+            return null;
+        }
+        let normalized = normalizeFullWidthNumbers(text);
+        const cjkNumChars = "0-9零〇一壹弌二貳贰弍两兩三參叁弎四肆五伍六陸七柒八捌九玖十拾廿卅百佰千仟万萬亿億.";
+        const patterns = [
+            new RegExp("第\\s*([" + cjkNumChars + "]+)\\s*(?:章|话|話|回|节|節|幕|集)"),
+            /(?:^|[\s【\[（(])(\d+(?:\.\d+)?)\s*(?:章|话|話|回|화|장)(?=$|[\s:：,，.。、!！?？\[\]（）()【】\-\u2013\u2014])/,
+            /(?:^|[\s【\[（(])제\s*(\d+(?:\.\d+)?)\s*(?:화|장|회)/,
+            /\b(?:chapter|chap\.?|ch\.?|episode|ep\.?)(?:\s*[-_:#.]?\s*(\d+(?:\.\d+)?)|(?:\s+|[-_:#.])([IVXLCDM]+))(?=$|[\s:：,，.。、!！?？\[\]（）()【】\-_\u2013\u2014])/i,
+            /\bv\d+\s*c(\d+(?:\.\d+)?)(?=$|[\s:：,，.。、!！?？\[\]（）()【】\-_\u2013\u2014])/i,
+            /^\s*#\s*(\d+(?:\.\d+)?)(?=$|[\s:：,，.。、!！?？\[\]（）()【】\-_\u2013\u2014])/
+        ];
+        for (let regex of patterns) {
+            let match = normalized.match(regex);
+            if (match) {
+                let token = match[1] !== undefined ? match[1] : match[2];
+                let parsed = parseChapterNumberToken(token);
+                if (parsed !== null) {
+                    return parsed;
+                }
+            }
+        }
+        return null;
+    }
+
+    function extractChapterNumberFromSources(headerTexts, titleTagText, tocTitles, fallbackHeaderTexts) {
+        let candidates = [];
+        if (Array.isArray(headerTexts)) {
+            candidates.push(...headerTexts);
+        } else if (headerTexts != null) {
+            candidates.push(headerTexts);
+        }
+        if (titleTagText != null) {
+            candidates.push(titleTagText);
+        }
+        if (Array.isArray(tocTitles)) {
+            candidates.push(...tocTitles);
+        } else if (tocTitles != null) {
+            candidates.push(tocTitles);
+        }
+        if (Array.isArray(fallbackHeaderTexts)) {
+            candidates.push(...fallbackHeaderTexts);
+        } else if (fallbackHeaderTexts != null) {
+            candidates.push(fallbackHeaderTexts);
+        }
+        for (let candidate of candidates) {
+            let num = extractChapterNumberFromText(candidate);
+            if (num !== null) {
+                return num;
+            }
+        }
+        return null;
     }
 
     function iterateElements(root, filter, whatToShow = NodeFilter.SHOW_ELEMENT) {
@@ -805,7 +989,7 @@ const util = (function() {
         return "";
     }
 
-    function makeStorageFileName(subdirectory, index, title, extension) {
+    function makeStorageFileName(subdirectory, index, title, extension, padWidth = 4) {
         if (title) {
             const safeLengthForNameInZip = 200;
             title = "_" + safeForFileName(title, safeLengthForNameInZip) + ".";
@@ -813,7 +997,7 @@ const util = (function() {
             // We don't want issues so just set it to . to prepare for the extension
             title = ".";
         }
-        return subdirectory + zeroPad(index) + title + extension;
+        return subdirectory + zeroPad(index, padWidth) + title + extension;
     }
 
     function isTextAreaField(element) {
@@ -1275,6 +1459,9 @@ const util = (function() {
         syncLoadSampleDoc: syncLoadSampleDoc,
         xmlToString: xmlToString,
         zeroPad: zeroPad,
+        paddingWidthForCount: paddingWidthForCount,
+        extractChapterNumberFromText: extractChapterNumberFromText,
+        extractChapterNumberFromSources: extractChapterNumberFromSources,
         sanitize: sanitize,
         sanitizeNode: sanitizeNode,
         removeAttributes: removeAttributes,

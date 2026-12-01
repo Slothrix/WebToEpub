@@ -446,6 +446,9 @@ class Parser {
 
     epubItemSupplier() {
         let epubItems = this.webPagesToEpubItems([...this.state.webPages.values()]);
+        if (!epubItems._filenamesConfigured) {
+            this.configureEpubItemsFilenames(epubItems);
+        }
         this.fixupHyperlinksInEpubItems(epubItems);
         return new EpubItemSupplier(this, epubItems, this.imageCollector);
     }
@@ -456,19 +459,60 @@ class Parser {
 
         if (this.userPreferences.addInformationPage.value &&
             this.getInformationEpubItemChildNodes !== undefined) {
-            epubItems.push(this.makeInformationEpubItem(this.state.firstPageDom));
+            let infoItem = this.makeInformationEpubItem(this.state.firstPageDom);
+            infoItem.isInformationPage = true;
+            epubItems.push(infoItem);
             ++index;
         }
 
         for (let webPage of webPages.filter(c => this.isWebPagePackable(c))) {
+            let rawTitle = webPage.rawDom?.title ?? null;
             let newItems = (webPage.error == null)
                 ? webPage.parser.webPageToEpubItems(webPage, index)
                 : this.makePlaceholderEpubItem(webPage, index);
+            for (let item of newItems) {
+                if (item.sourceTitle == null && rawTitle != null) {
+                    item.sourceTitle = rawTitle;
+                }
+            }
             epubItems = epubItems.concat(newItems);
             index += newItems.length;
             delete(webPage.rawDom);
         }
+        this.configureEpubItemsFilenames(epubItems);
         return epubItems;
+    }
+
+    configureEpubItemsFilenames(epubItems) {
+        let useStandardize = this.userPreferences?.standardizeFilenames?.value ?? false;
+        let standardizeMode = this.userPreferences?.standardizeFilenamesMode?.value ?? "incremental";
+        let useDynamicPadding = this.userPreferences?.dynamicPadding?.value ?? false;
+        let chapterItems = epubItems.filter(item => !item.isInformationPage);
+        let maxIndex = epubItems.reduce((max, item) => Math.max(max, item.index ?? 0), 0);
+        let padWidth = useDynamicPadding
+            ? util.paddingWidthForCount(Math.max(chapterItems.length, maxIndex))
+            : 4;
+        let chapterNumber = 1;
+        for (let item of epubItems) {
+            item.indexPadWidth = padWidth;
+            item.standardizeFilename = useStandardize;
+            item.standardizeFilenamesMode = standardizeMode;
+            if (!item.isInformationPage) {
+                item.chapterNumber = chapterNumber++;
+                if (useStandardize && standardizeMode === "chapterAware") {
+                    item.detectedChapterNumber = util.extractChapterNumberFromSources(
+                        item.getHeaderTexts("h1"),
+                        item.sourceTitle,
+                        item.chapterTitle,
+                        item.getHeaderTexts("h2")
+                    );
+                }
+            }
+        }
+        Object.defineProperty(epubItems, "_filenamesConfigured", {
+            value: true,
+            configurable: true
+        });
     }
 
     makeInformationEpubItem(dom) {
@@ -494,7 +538,9 @@ class Parser {
             title: titleText,
             newArch: null
         };
-        return new ChapterEpubItem(chapter, {childNodes: childNodes}, 0);
+        let item = new ChapterEpubItem(chapter, {childNodes: childNodes}, 0);
+        item.isInformationPage = true;
+        return item;
     }
 
     populateInfoDiv(infoDiv, dom) {

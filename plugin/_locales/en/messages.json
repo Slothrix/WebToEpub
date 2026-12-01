@@ -243,6 +243,26 @@
 		"message": "Add Information page to Epub",
 		"description": "Label for checkbox to add 'Information' page at beginning of Epub"
 	},
+	"__MSG_label_Standardize_Filenames__": {
+		"message": "Standardize Filenames",
+		"description": "Label for checkbox to standardize chapter filenames and ignore chapter titles"
+	},
+	"__MSG_option_Standardize_Filenames_Incremental__": {
+		"message": "Incremental",
+		"description": "Option to number standardized chapter filenames incrementally"
+	},
+	"__MSG_option_Standardize_Filenames_Chapter_Aware__": {
+		"message": "Chapter Aware (Experimental)",
+		"description": "Option to extract chapter number from header, title, or TOC for standardized chapter filenames"
+	},
+	"__MSG_label_Dynamic_Padding__": {
+		"message": "Dynamic Padding",
+		"description": "Label for checkbox to auto-pad chapter filenames based on chapter count"
+	},
+	"__MSG_button_Lib_Template_Rebuild_Library__": {
+		"message": "Standardize Library",
+		"description": "Button label to rebuild all EPUBs stored in the Library"
+	},
 	"__MSG_label_Advanced_Options_Visible_By_Default__": {
 		"message": "Advanced Options Visible by Default",
 		"description": "Label for checkbox to make Advanced Options visible when UI opens"
