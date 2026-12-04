@@ -6,15 +6,16 @@ class ScribblehubParser extends Parser {
     constructor() {
         super();
         this.minimumThrottle = 7500;
+        this.tocOrder = "descending";
     }
 
     async getChapterUrls(dom, chapterUrlsUI) {
         this.tocURL = dom.baseURI;
         let baseUrl = dom.baseURI;
         let nextTocIndex = 1;
-        let numChapters = parseInt(dom.querySelector("span.cnt_toc").textContent);
-        let nextTocPageUrl = function(_dom, chapters, lastFetch) {
-            // site has bug, sometimes, won't return chapters, so 
+        let numChapters = parseInt(dom.querySelector("span.cnt_toc")?.textContent, 10);
+        let nextTocPageUrl = function(chapters, lastFetch) {
+            // site has bug, sometimes, won't return chapters, so
             // don't loop forever when this happens
             return ((chapters.length < numChapters) && (0 < lastFetch.length))
                 ? `${baseUrl}?toc=${++nextTocIndex}`
@@ -24,9 +25,13 @@ class ScribblehubParser extends Parser {
         // ScribbleHub's Cloudflare protection permanently 403-blocks the client
         // if a ToC page request arrives without a Referer, so fetch the pages
         // sequentially, sending the previous ToC page as the Referer each time.
+        let incremental = this.isIncrementalTocIndexing();
         let chapters = ScribblehubParser.getChapterUrlsFromTocPage(dom);
-        chapterUrlsUI.showTocProgress(chapters);
-        let url = nextTocPageUrl(dom, chapters, chapters);
+        chapterUrlsUI?.showTocProgress(chapters);
+        let lastFetchedUrl = dom.baseURI;
+        let url = (incremental && this.hasAnyCachedChapter(chapters))
+            ? null
+            : nextTocPageUrl(chapters, chapters);
         let referer = dom.baseURI;
         while (url != null) {
             await this.rateLimitDelay();
@@ -35,10 +40,23 @@ class ScribblehubParser extends Parser {
             );
             dom = (await HttpClient.wrapFetch(url)).responseXML;
             referer = url;
+            lastFetchedUrl = url;
             let partialList = ScribblehubParser.getChapterUrlsFromTocPage(dom);
-            chapterUrlsUI.showTocProgress(partialList);
+            chapterUrlsUI?.showTocProgress(partialList);
             chapters = chapters.concat(partialList);
-            url = nextTocPageUrl(dom, chapters, partialList);
+            url = (incremental && this.hasAnyCachedChapter(partialList))
+                ? null
+                : nextTocPageUrl(chapters, partialList);
+        }
+        let pageState = {
+            type: "url",
+            direction: "descending",
+            lastPageNumber: nextTocIndex
+        };
+        if (incremental) {
+            this.setTocIncrementalHandled(this.tocIndexContext?.lastTocUrl || lastFetchedUrl, pageState);
+        } else if (this.tocIndexContext?.enabled) {
+            this.recordTocIndexState(lastFetchedUrl, pageState);
         }
         return chapters.reverse();
     }
