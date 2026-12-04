@@ -569,13 +569,14 @@ class Parser {
         this.userPreferences.setReadingListCheckbox(url);
 
         try {
+            let sourceChaptersPromise = this.userPreferences.readingList.prefetchSourceChapters(url);
             let chapters = await this.getChapterUrls(firstPageDom, chapterUrlsUI);
             if (this.userPreferences.chaptersPageInChapterList.value) {
                 chapters = this.addFirstPageUrlToWebPages(url, firstPageDom, chapters);
             }
             chapters = this.cleanWebPageUrls(chapters);
             chapters?.forEach(chapter => chapter.title = chapter.title?.trim());
-            await this.userPreferences.readingList.deselectOldChapters(url, chapters);
+            await this.userPreferences.readingList.deselectOldChapters(url, chapters, sourceChaptersPromise);
             chapterUrlsUI.populateChapterUrlsTable(chapters);
             if (0 < chapters.length) {
                 if (chapters[0].sourceUrl === url) {
@@ -884,7 +885,7 @@ class Parser {
     }
 
     async getChaptersFromAllTocPages(chapters, extractPartialChapterList, urlsOfTocPages, chapterUrlsUI, wrapOptions)  {
-        if (0 < chapters.length) {
+        if (0 < chapters.length && 0 < urlsOfTocPages.length) {
             chapterUrlsUI.showTocProgress(chapters);
         }
         for (let url of urlsOfTocPages) {
@@ -899,8 +900,10 @@ class Parser {
 
     async walkTocPages(dom, chaptersFromDom, nextTocPageUrl, chapterUrlsUI) {
         let chapters = chaptersFromDom(dom);
-        chapterUrlsUI.showTocProgress(chapters);
         let url = nextTocPageUrl(dom, chapters, chapters);
+        if (url != null) {
+            chapterUrlsUI.showTocProgress(chapters);
+        }
         while (url != null) {
             await this.rateLimitDelay();
             dom = (await HttpClient.wrapFetch(url)).responseXML;

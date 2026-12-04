@@ -40,36 +40,97 @@ class ReadingList {
         return this.epubs.get(url);
     }
 
-    async deselectOldChapters(url, chapterList) {
+    static normalizeChapterUrl(url) {
+        if (url == null) {
+            return null;
+        }
+        let trimmed = url.trim();
+        let hashIndex = trimmed.indexOf("#");
+        let base = hashIndex === -1 ? trimmed : trimmed.substring(0, hashIndex);
+        let hash = hashIndex === -1 ? "" : trimmed.substring(hashIndex);
+        base = base.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+        return base + hash;
+    }
+
+    findStoredLastUrl(url) {
         let oldUrl = this.epubs.get(url);
         if (oldUrl != null) {
-            let foundLastURL = false;
+            return oldUrl;
+        }
+        let normalizedTarget = ReadingList.normalizeChapterUrl(url);
+        for (let [storedTocUrl, storedLastUrl] of this.epubs) {
+            if (ReadingList.normalizeChapterUrl(storedTocUrl) === normalizedTarget) {
+                return storedLastUrl;
+            }
+        }
+        return null;
+    }
+
+    prefetchSourceChapters(url) {
+        if (typeof Library === "undefined") {
+            return null;
+        }
+        let oldUrl = this.findStoredLastUrl(url);
+        if (!util.isNullOrEmpty(oldUrl)) {
+            return null;
+        }
+        return Library.LibGetSourceChapterList(url).catch(() => null);
+    }
+
+    async deselectOldChapters(url, chapterList, prefetchedSourceChaptersPromise = null) {
+        if (chapterList == null || chapterList.length === 0) {
+            return;
+        }
+        let markChaptersThroughIndex = (lastDownloadedIndex) => {
+            for (let j = 0; j <= lastDownloadedIndex; ++j) {
+                chapterList[j].isIncludeable = false;
+                chapterList[j].previousDownload = true;
+            }
+        };
+
+        let oldUrl = this.findStoredLastUrl(url);
+
+        if (!util.isNullOrEmpty(oldUrl)) {
             for (let i = 0; i < chapterList.length; ++i) {
                 if (oldUrl === chapterList[i].sourceUrl) {
-                    foundLastURL = true;
-                    for (let j = 0; j <= i; ++j) {
-                        chapterList[j].isIncludeable = false;
-                        chapterList[j].previousDownload = true;
-                    }
-                    break;
-                }
-            }
-            if (!foundLastURL) {
-                let SourceChapterList = await Library.LibGetSourceChapterList(url);
-                if (SourceChapterList == null) {
+                    markChaptersThroughIndex(i);
                     return;
                 }
-                for (let i = chapterList.length-1; i >= 0; --i) {
-                    for (let j = SourceChapterList.length-1; j >= 0; --j) {
-                        if (SourceChapterList[j] === chapterList[i].sourceUrl) {
-                            for (let z = 0; z <= i; ++z) {
-                                chapterList[z].isIncludeable = false;
-                                chapterList[z].previousDownload = true;
-                            }
-                            return;
-                        }
-                    }
+            }
+            let normalizedOldUrl = ReadingList.normalizeChapterUrl(oldUrl);
+            for (let i = 0; i < chapterList.length; ++i) {
+                if (ReadingList.normalizeChapterUrl(chapterList[i].sourceUrl) === normalizedOldUrl) {
+                    markChaptersThroughIndex(i);
+                    return;
                 }
+            }
+        }
+
+        if (typeof Library === "undefined") {
+            return;
+        }
+        let sourceChapterList = await (prefetchedSourceChaptersPromise || Library.LibGetSourceChapterList(url));
+        if (sourceChapterList == null || sourceChapterList.length === 0) {
+            return;
+        }
+
+        let exactSourceSet = new Set(sourceChapterList);
+        for (let i = chapterList.length - 1; i >= 0; --i) {
+            if (exactSourceSet.has(chapterList[i].sourceUrl)) {
+                markChaptersThroughIndex(i);
+                return;
+            }
+        }
+
+        let normalizedSourceSet = new Set(
+            sourceChapterList
+                .map(src => ReadingList.normalizeChapterUrl(src))
+                .filter(src => !util.isNullOrEmpty(src))
+        );
+        for (let i = chapterList.length - 1; i >= 0; --i) {
+            if (normalizedSourceSet.has(ReadingList.normalizeChapterUrl(chapterList[i].sourceUrl))) {
+                markChaptersThroughIndex(i);
+                return;
             }
         }
     }

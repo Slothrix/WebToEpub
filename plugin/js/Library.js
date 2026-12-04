@@ -2134,6 +2134,18 @@ class Library { // eslint-disable-line no-unused-vars
         }
     }
 
+    static LibNormalizeUrlForLookup(url) {
+        if (url == null) {
+            return null;
+        }
+        let trimmed = url.trim();
+        let hashIndex = trimmed.indexOf("#");
+        let base = hashIndex === -1 ? trimmed : trimmed.substring(0, hashIndex);
+        let hash = hashIndex === -1 ? "" : trimmed.substring(hashIndex);
+        base = base.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+        return base + hash;
+    }
+
     static async LibGetSourceChapterList(url) {
         let CurrentLibStoryIds = await Library.LibGetStorageIDs();
         let CurrentLibStoryURLKeys = CurrentLibStoryIds.map(a => "LibStoryURL" + a);
@@ -2141,24 +2153,64 @@ class Library { // eslint-disable-line no-unused-vars
         let LibidURL = -1;
         for (let i = 0; i < CurrentLibStoryURLKeys.length; i++) {
             if (CurrentLibStoryURLs[CurrentLibStoryURLKeys[i]] == url) {
-                LibidURL = CurrentLibStoryURLKeys[i].replace("LibStoryURL","");
-                continue;
+                LibidURL = CurrentLibStoryURLKeys[i].replace("LibStoryURL", "");
+                break;
+            }
+        }
+        if (LibidURL == -1) {
+            let normalizedTarget = Library.LibNormalizeUrlForLookup(url);
+            for (let i = 0; i < CurrentLibStoryURLKeys.length; i++) {
+                if (Library.LibNormalizeUrlForLookup(CurrentLibStoryURLs[CurrentLibStoryURLKeys[i]]) === normalizedTarget) {
+                    LibidURL = CurrentLibStoryURLKeys[i].replace("LibStoryURL", "");
+                    break;
+                }
             }
         }
         if (LibidURL == -1) {
             return null;
         }
-        
+
         let EpubBase64 = await Library.LibGetFromStorage("LibEpub" + LibidURL);
-        let EpubReader = await new zip.Data64URIReader(EpubBase64);
+        if (EpubBase64 == null) {
+            return null;
+        }
+        let EpubReader = new zip.Data64URIReader(EpubBase64);
         let EpubZip = new zip.ZipReader(EpubReader, {useWebWorkers: false});
-        let EpubContent = await EpubZip.getEntries();
-        EpubContent = EpubContent.filter(a => a.directory == false);
-        let contentopftext = await EpubContent.filter( a => a.filename == "OEBPS/content.opf")[0].getData(new zip.TextWriter());
-        let contentopf = new DOMParser().parseFromString(contentopftext, "text/html");
-        let regex = new RegExp(/^xhtml[0-9]+/g);
-        let chapters = [...contentopf.querySelectorAll("item")].filter(a => (a.id.match(regex) != null));
-        let chaptersource = [...chapters.map(a => contentopf.getElementById("id." + a.id).innerText)];
-        return chaptersource;
+        try {
+            let EpubContent = (await EpubZip.getEntries()).filter(a => a.directory == false);
+            let opfEntry = EpubContent.find(a => a.filename == "OEBPS/content.opf");
+            if (opfEntry == null) {
+                return null;
+            }
+            let contentopftext = await opfEntry.getData(new zip.TextWriter());
+            let contentopf = new DOMParser().parseFromString(contentopftext, "application/xml");
+            let isXml = contentopf.querySelector("parsererror") === null;
+            if (!isXml) {
+                contentopf = new DOMParser().parseFromString(contentopftext, "text/html");
+            }
+
+            let sourceById = new Map();
+            let sourceEls = isXml
+                ? contentopf.getElementsByTagNameNS("*", "source")
+                : contentopf.querySelectorAll("[id^='id.xhtml']");
+            for (let sourceEl of sourceEls) {
+                let idAttr = sourceEl.getAttribute("id");
+                let text = sourceEl.textContent?.trim();
+                if (idAttr && text) {
+                    sourceById.set(idAttr, text);
+                }
+            }
+
+            let regex = /^xhtml[0-9]+$/;
+            let chapters = isXml
+                ? [...contentopf.getElementsByTagNameNS("*", "item")]
+                : [...contentopf.querySelectorAll("item")];
+            chapters = chapters.filter(a => regex.test(a.getAttribute("id") || ""));
+            return chapters
+                .map(a => sourceById.get("id." + a.getAttribute("id")))
+                .filter(src => src != null);
+        } finally {
+            await EpubZip.close?.();
+        }
     }
 }
