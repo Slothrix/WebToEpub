@@ -174,8 +174,8 @@ class XsNetworkParser extends Parser {
     extractTocPageNumbers(dom) {
         let items = [...dom.querySelectorAll(".pageS .dropDown li[data-p]")];
         let pages = items.length > 0
-        ? items.map(li => parseInt(li.getAttribute("data-p"), 10))
-        : [...dom.querySelectorAll(".page2 .chapter_page select option")].map(opt => parseInt(opt.value || opt.getAttribute("value"), 10));
+            ? items.map(li => parseInt(li.getAttribute("data-p"), 10))
+            : [...dom.querySelectorAll(".page2 .chapter_page select option")].map(opt => parseInt(opt.value || opt.getAttribute("value"), 10));
         return [...new Set(pages.filter(n => !isNaN(n) && (n > 0)))].sort((a, b) => a - b);
     }
 
@@ -245,7 +245,7 @@ class XsNetworkParser extends Parser {
                     || BlockedHostNames.has(host)
                     || HttpClient.blockedSites.has(host)) {
                     throw err;
-                    }
+                }
             }
         }
         return fallback;
@@ -312,12 +312,12 @@ class XsNetworkParser extends Parser {
             throw new Error(json?.msg || "Failed to load chapter list page.");
         }
         return json.data
-        .filter(item => item && item.chapterurl)
-        .map(item => ({
-            sourceUrl: new URL(item.chapterurl, baseUrl).href,
-                      title: this.cleanTitle(item.chaptername || ""),
-                      newArc: null
-        }));
+            .filter(item => item && item.chapterurl)
+            .map(item => ({
+                sourceUrl: new URL(item.chapterurl, baseUrl).href,
+                title: this.cleanTitle(item.chaptername || ""),
+                newArc: null
+            }));
     }
 
     makeUrlFilter(url) {
@@ -362,9 +362,9 @@ class XsNetworkParser extends Parser {
         await this.setRequestHeaders(refererUrl, [
             { header: "referer", operation: "set", value: refererUrl },
             { header: "origin", operation: "set", value: new URL(refererUrl).origin },
-                                     { header: "sec-fetch-dest", operation: "set", value: "empty" },
-                                     { header: "sec-fetch-mode", operation: "set", value: "cors" },
-                                     { header: "sec-fetch-site", operation: "set", value: "same-origin" }
+            { header: "sec-fetch-dest", operation: "set", value: "empty" },
+            { header: "sec-fetch-mode", operation: "set", value: "cors" },
+            { header: "sec-fetch-site", operation: "set", value: "same-origin" }
         ]);
     }
 
@@ -443,8 +443,8 @@ class XsNetworkParser extends Parser {
                     && (currentParsed.chapterId === nextParsed.chapterId)
                     && (nextParsed.page > currentParsed.page)) {
                     return resolvedUrl;
-                    }
-                    continue;
+                }
+                continue;
             }
             let normalizedResolved = util.normalizeUrlForCompare(resolvedUrl);
             if (knownChapters.has(normalizedResolved) || (normalizedResolved === normalizedToc)) {
@@ -654,12 +654,12 @@ class XsNetworkParser extends Parser {
             return "";
         }
         return text
-        .replace(/作者[^\r\n。！？]{1,30}携《[^\r\n》]{1,60}》在[^\r\n。！？]{1,30}等你[。！!]?/g, "")
-        .replace(/强力安利《[^\r\n》]{1,60}》[！!]?(?:https?:\/\/)?(?:www\.)?[a-z0-9.-]+\.[a-z]{2,}\S*直达精彩[。！!]?/gi, "")
-        .replace(/偏爱[^\r\n？?]{1,20}[？?]点击(?:https?:\/\/)?(?:www\.)?[a-z0-9.-]+\.[a-z]{2,}\S*进入专属书库[。！!]?/gi, "")
-        .split(/\r?\n/)
-        .filter(line => !this.isJunkPromoLine(line))
-        .join("\n");
+            .replace(/作者[^\r\n。！？]{1,30}携《[^\r\n》]{1,60}》在[^\r\n。！？]{1,30}等你[。！!]?/g, "")
+            .replace(/强力安利《[^\r\n》]{1,60}》[！!]?(?:https?:\/\/)?(?:www\.)?[a-z0-9.-]+\.[a-z]{2,}\S*直达精彩[。！!]?/gi, "")
+            .replace(/偏爱[^\r\n？?]{1,20}[？?]点击(?:https?:\/\/)?(?:www\.)?[a-z0-9.-]+\.[a-z]{2,}\S*进入专属书库[。！!]?/gi, "")
+            .split(/\r?\n/)
+            .filter(line => !this.isJunkPromoLine(line))
+            .join("\n");
     }
 
     isJunkPromoLine(line) {
@@ -712,7 +712,7 @@ class XsNetworkParser extends Parser {
                 && (typeof parsed === "object")
                 && Object.prototype.hasOwnProperty.call(parsed, "code")) {
                 return parsed;
-                }
+            }
         } catch {
             return null;
         }
@@ -809,8 +809,8 @@ class XsNetworkParser extends Parser {
                 retryDelay: [15, 10, 5]
             },
             errorMessage: isSoft404
-            ? UIText.Error.htmlFetchFailed(url, "404 Not Found")
-            : undefined
+                ? UIText.Error.htmlFetchFailed(url, "404 Not Found")
+                : undefined
         };
     }
 
@@ -840,17 +840,17 @@ class XsNetworkParser extends Parser {
         let category = dom.querySelector("meta[property='og:novel:category']")?.getAttribute("content")?.trim()
         || dom.querySelector(".bookDetail .tit .name")?.textContent?.trim();
         let tags = [...dom.querySelectorAll(".bookDetail .introM .labels span")]
-        .map(e => e.textContent.trim())
-        .filter(Boolean);
+            .map(e => e.textContent.trim())
+            .filter(Boolean);
         if (tags.length === 0) {
             let keyEl = dom.querySelector(".bookDetail .key");
             if (keyEl != null) {
                 let clone = keyEl.cloneNode(true);
                 util.removeChildElementsMatchingSelector(clone, "a");
                 let keyText = clone.textContent
-                .replace(/推荐[:：][\s\S]*$/, "")
-                .replace(/^关键字[:：]\s*/, "")
-                .trim();
+                    .replace(/推荐[:：][\s\S]*$/, "")
+                    .replace(/^关键字[:：]\s*/, "")
+                    .trim();
                 tags = keyText.split(/[、,，\s]+/).filter(Boolean);
             }
         }
@@ -910,19 +910,19 @@ class XsNetworkParser extends Parser {
             return "";
         }
         let cleaned = title
-        .replace(/\s*[（(]\s*(?:第\s*)?\d+\s*\/\s*\d+\s*(?:页\s*)?[）)]/g, "")
-        .replace(/\s+/g, " ")
-        .trim();
+            .replace(/\s*[（(]\s*(?:第\s*)?\d+\s*\/\s*\d+\s*(?:页\s*)?[）)]/g, "")
+            .replace(/\s+/g, " ")
+            .trim();
         return this.convertChineseChapterNumbers(cleaned);
     }
 
     convertChineseChapterNumbers(title) {
         return title.replace(
             /第([零〇一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟萬]+)章/g,
-                             (match, numeral) => {
-                                 let num = this.chineseNumeralToNumber(numeral);
-                                 return (num !== null) ? ("第" + num + "章") : match;
-                             }
+            (match, numeral) => {
+                let num = this.chineseNumeralToNumber(numeral);
+                return (num !== null) ? ("第" + num + "章") : match;
+            }
         );
     }
 
@@ -1033,8 +1033,8 @@ class XsNetworkErrorHandler extends FetchErrorHandler {
         if ((candidate.includes("action=loadChapterPage") || candidate.endsWith(".js"))
             && this.parser?.tocURL) {
             return this.parser.tocURL;
-            }
-            return candidate;
+        }
+        return candidate;
     }
 
     onFetchError(url, error) {
@@ -1047,26 +1047,26 @@ class XsNetworkErrorHandler extends FetchErrorHandler {
             || util.getSleepController().signal.aborted
             || (this.wrapOptions == null)) {
             return super.onFetchError(url, error);
-            }
+        }
 
-            if (this.wrapOptions.fetchRetry === undefined) {
-                this.wrapOptions.fetchRetry = { retryDelay: [15, 10, 5] };
-                return this.retryFetchWithState(url, this.wrapOptions, this.wrapOptions.fetchRetry);
-            }
+        if (this.wrapOptions.fetchRetry === undefined) {
+            this.wrapOptions.fetchRetry = { retryDelay: [15, 10, 5] };
+            return this.retryFetchWithState(url, this.wrapOptions, this.wrapOptions.fetchRetry);
+        }
 
-            if (0 < this.wrapOptions.fetchRetry.retryDelay.length) {
-                return this.retryFetchWithState(url, this.wrapOptions, this.wrapOptions.fetchRetry);
-            }
+        if (0 < this.wrapOptions.fetchRetry.retryDelay.length) {
+            return this.retryFetchWithState(url, this.wrapOptions, this.wrapOptions.fetchRetry);
+        }
 
-            let failError = new Error(this.makeFailMessage(url, error.message));
-            return this.showRetryPrompt(url, this.wrapOptions, { url: url, status: error.message }, failError);
+        let failError = new Error(this.makeFailMessage(url, error.message));
+        return this.showRetryPrompt(url, this.wrapOptions, { url: url, status: error.message }, failError);
     }
 
     onResponseError(url, wrapOptions, response, errorMessage) {
         let responseUrl = response?.url || url;
         let failError = errorMessage
-        ? new Error(errorMessage)
-        : new Error(this.makeFailMessage(responseUrl, response.status));
+            ? new Error(errorMessage)
+            : new Error(this.makeFailMessage(responseUrl, response.status));
 
         if (util.getSleepController().signal.aborted) {
             wrapOptions.skipFetchRetry = true;
@@ -1096,8 +1096,8 @@ class XsNetworkErrorHandler extends FetchErrorHandler {
             FetchErrorHandler.show429Error(response);
         }
         let delays = (Array.isArray(response.retryDelay) && (response.retryDelay.length > 0))
-        ? [...response.retryDelay]
-        : [15, 10, 5];
+            ? [...response.retryDelay]
+            : [15, 10, 5];
         let isCaptcha = (response.status === 403) || this.isCaptchaUrl(response?.url);
         return {
             retryDelay: delays,
@@ -1145,8 +1145,8 @@ class XsNetworkErrorHandler extends FetchErrorHandler {
             );
         } else if (isCaptcha) {
             let warning = userPreferences?.noContentToError403?.value
-            ? UIText.Warning.warningNoContentTo403ErrorResponse(host)
-            : UIText.Warning.warning403ErrorResponse(host);
+                ? UIText.Warning.warningNoContentTo403ErrorResponse(host)
+                : UIText.Warning.warning403ErrorResponse(host);
             msg = new Error(warning + this.makeFailCanRetryMessage(url, status));
         } else {
             msg = new Error(this.makeFailCanRetryMessage(url, status ?? failError.message));

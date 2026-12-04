@@ -50,18 +50,18 @@ class UureadTwParser extends Parser {
 
             let nodes = [...mainList.querySelectorAll("li :is(a, span.protected-chapter-link)")];
             return nodes
-            .map(el => {
-                let href = el.tagName === "A" ? el.getAttribute("href") : el.dataset.cidUrl;
-                if (!href || href.startsWith("javascript:")) {
-                    return null;
-                }
-                return {
-                    sourceUrl: new URL(href, baseUrl).href,
-                 title: this.cleanChapterTitle(el.textContent),
-                 newArc: null
-                };
-            })
-            .filter(Boolean);
+                .map(el => {
+                    let href = el.tagName === "A" ? el.getAttribute("href") : el.dataset.cidUrl;
+                    if (!href || href.startsWith("javascript:")) {
+                        return null;
+                    }
+                    return {
+                        sourceUrl: new URL(href, baseUrl).href,
+                        title: this.cleanChapterTitle(el.textContent),
+                        newArc: null
+                    };
+                })
+                .filter(Boolean);
         }
 
         let text = UureadTwDecoder.bytesOrStringToText(decoded.output, false);
@@ -83,8 +83,8 @@ class UureadTwParser extends Parser {
         }
 
         let tocList = decoded.targetEl.matches("ul.dirlist")
-        ? decoded.targetEl
-        : (decoded.targetEl.querySelector("ul#newlist, ul.dirlist[id]")
+            ? decoded.targetEl
+            : (decoded.targetEl.querySelector("ul#newlist, ul.dirlist[id]")
         || [...decoded.targetEl.querySelectorAll("ul.dirlist")].pop());
         if (!tocList) {
             let dirLists = [...pageDom.querySelectorAll(".newzjlist ul.dirlist")];
@@ -96,185 +96,185 @@ class UureadTwParser extends Parser {
         let xorKey = 0;
         let idxMatch = decoded.scriptText.match(
             /(?:function\s+[A-Za-z_$][\w$]*|[A-Za-z_$][\w$]*\s*=\s*function)\s*\([^)]*\)\s*\{[^}]*?getAttribute\s*\(\s*["'](data-[^"']+)["']\s*\)[^}]*?parseInt\s*\([^)]+\)\s*\^\s*(\d+)/
-            );
-            if (idxMatch && items.length > 0 && items[0].hasAttribute(idxMatch[1])) {
-                idxAttr = idxMatch[1];
-                xorKey = parseInt(idxMatch[2], 10);
-            }
+        );
+        if (idxMatch && items.length > 0 && items[0].hasAttribute(idxMatch[1])) {
+            idxAttr = idxMatch[1];
+            xorKey = parseInt(idxMatch[2], 10);
+        }
 
-            let chapters = [];
-            for (let i = 0; i < items.length; i++) {
-                let idx = i;
-                if (idxAttr != null) {
-                    let rawIdx = items[i].getAttribute(idxAttr);
-                    if (rawIdx == null) {
-                        continue;
-                    }
-                    idx = parseInt(rawIdx, 10) ^ xorKey;
-                }
-                if (idx < 0 || idx >= ids.length) {
+        let chapters = [];
+        for (let i = 0; i < items.length; i++) {
+            let idx = i;
+            if (idxAttr != null) {
+                let rawIdx = items[i].getAttribute(idxAttr);
+                if (rawIdx == null) {
                     continue;
                 }
-                let relUrl = prefix + String(ids[idx]) + suffix;
-                if (!relUrl.startsWith("/") || relUrl.startsWith("//")) {
-                    continue;
+                idx = parseInt(rawIdx, 10) ^ xorKey;
+            }
+            if (idx < 0 || idx >= ids.length) {
+                continue;
+            }
+            let relUrl = prefix + String(ids[idx]) + suffix;
+            if (!relUrl.startsWith("/") || relUrl.startsWith("//")) {
+                continue;
+            }
+            chapters.push({
+                sourceUrl: new URL(relUrl, baseUrl).href,
+                title: this.cleanChapterTitle(items[i].textContent),
+                newArc: null
+            });
+        }
+
+        return chapters;
+    }
+
+    cleanChapterTitle(title) {
+        if (title == null) {
+            return "";
+        }
+        return String(title)
+            .replace(/\s*[（(]\s*(?:第\s*)?\d+\s*\/\s*\d+(?:\s*[頁页])?\s*[）)]\s*$/, "")
+            .trim();
+    }
+
+    async setRequestHeaders(refererUrl) {
+        let rules = [
+            {
+                id: 1,
+                priority: 1,
+                action: {
+                    type: "modifyHeaders",
+                    requestHeaders: [
+                        {
+                            header: "referer",
+                            operation: "set",
+                            value: refererUrl
+                        },
+                        {
+                            header: "sec-fetch-dest",
+                            operation: "set",
+                            value: "document"
+                        },
+                        {
+                            header: "sec-fetch-mode",
+                            operation: "set",
+                            value: "navigate"
+                        },
+                        {
+                            header: "sec-fetch-site",
+                            operation: "set",
+                            value: "same-origin"
+                        },
+                        {
+                            header: "origin",
+                            operation: "remove"
+                        }
+                    ]
+                },
+                condition: {
+                    urlFilter: "||uuread.tw/",
+                    resourceTypes: ["xmlhttprequest"]
                 }
-                chapters.push({
-                    sourceUrl: new URL(relUrl, baseUrl).href,
-                              title: this.cleanChapterTitle(items[i].textContent),
-                              newArc: null
-                });
             }
+        ];
 
-            return chapters;
-}
-
-cleanChapterTitle(title) {
-    if (title == null) {
-        return "";
+        await HttpClient.setDeclarativeNetRequestRules(rules);
     }
-    return String(title)
-    .replace(/\s*[（(]\s*(?:第\s*)?\d+\s*\/\s*\d+(?:\s*[頁页])?\s*[）)]\s*$/, "")
-    .trim();
-}
 
-async setRequestHeaders(refererUrl) {
-    let rules = [
-        {
-            id: 1,
-            priority: 1,
-            action: {
-                type: "modifyHeaders",
-                requestHeaders: [
-                    {
-                        header: "referer",
-                        operation: "set",
-                        value: refererUrl
-                    },
-                    {
-                        header: "sec-fetch-dest",
-                        operation: "set",
-                        value: "document"
-                    },
-                    {
-                        header: "sec-fetch-mode",
-                        operation: "set",
-                        value: "navigate"
-                    },
-                    {
-                        header: "sec-fetch-site",
-                        operation: "set",
-                        value: "same-origin"
-                    },
-                    {
-                        header: "origin",
-                        operation: "remove"
-                    }
-                ]
-            },
-            condition: {
-                urlFilter: "||uuread.tw/",
-                resourceTypes: ["xmlhttprequest"]
+    async fetchSinglePage(url) {
+        if (this.userPreferences?.noContentToError403?.value) {
+            return (await HttpClient.wrapFetch(url, { parser: this })).responseXML;
+        }
+        return (await HttpClient.wrapFetch(url)).responseXML;
+    }
+
+    async fetchChapter(url) {
+        let refererUrl = this.tocURL || this.state?.chapterListUrl || new URL("/", url).href;
+        await this.setRequestHeaders(refererUrl);
+        let dom = await this.fetchSinglePage(url);
+        let nextUrl = this.decryptChapterContent(dom);
+        let content = this.findContent(dom);
+
+        let chapterBase = new URL(url).pathname.replace(/\.html$/i, "");
+        let visited = new Set([url]);
+        let nextPageUrl = this.getNextPageUrl(nextUrl, dom.baseURI || url, chapterBase, visited);
+        let prevPageUrl = url;
+
+        while (nextPageUrl != null) {
+            visited.add(nextPageUrl);
+            await this.waitBetweenRequests();
+            await this.setRequestHeaders(prevPageUrl);
+            let nextDom = await this.fetchSinglePage(nextPageUrl);
+            let candidateNext = this.decryptChapterContent(nextDom);
+            let nextContent = this.findContent(nextDom);
+            if (nextContent == null) {
+                throw new Error(UIText.Error.errorContentNotFound(nextPageUrl));
             }
+            if (content != null) {
+                util.moveChildElements(nextContent, content);
+            }
+            prevPageUrl = nextPageUrl;
+            nextPageUrl = this.getNextPageUrl(candidateNext, nextDom.baseURI || nextPageUrl, chapterBase, visited);
         }
-    ];
 
-    await HttpClient.setDeclarativeNetRequestRules(rules);
-}
-
-async fetchSinglePage(url) {
-    if (this.userPreferences?.noContentToError403?.value) {
-        return (await HttpClient.wrapFetch(url, { parser: this })).responseXML;
-    }
-    return (await HttpClient.wrapFetch(url)).responseXML;
-}
-
-async fetchChapter(url) {
-    let refererUrl = this.tocURL || this.state?.chapterListUrl || new URL("/", url).href;
-    await this.setRequestHeaders(refererUrl);
-    let dom = await this.fetchSinglePage(url);
-    let nextUrl = this.decryptChapterContent(dom);
-    let content = this.findContent(dom);
-
-    let chapterBase = new URL(url).pathname.replace(/\.html$/i, "");
-    let visited = new Set([url]);
-    let nextPageUrl = this.getNextPageUrl(nextUrl, dom.baseURI || url, chapterBase, visited);
-    let prevPageUrl = url;
-
-    while (nextPageUrl != null) {
-        visited.add(nextPageUrl);
-        await this.waitBetweenRequests();
-        await this.setRequestHeaders(prevPageUrl);
-        let nextDom = await this.fetchSinglePage(nextPageUrl);
-        let candidateNext = this.decryptChapterContent(nextDom);
-        let nextContent = this.findContent(nextDom);
-        if (nextContent == null) {
-            throw new Error(UIText.Error.errorContentNotFound(nextPageUrl));
-        }
-        if (content != null) {
-            util.moveChildElements(nextContent, content);
-        }
-        prevPageUrl = nextPageUrl;
-        nextPageUrl = this.getNextPageUrl(candidateNext, nextDom.baseURI || nextPageUrl, chapterBase, visited);
+        return dom;
     }
 
-    return dom;
-}
-
-getNextPageUrl(nextUrl, baseUrl, chapterBase, visited) {
-    if (!nextUrl) {
+    getNextPageUrl(nextUrl, baseUrl, chapterBase, visited) {
+        if (!nextUrl) {
+            return null;
+        }
+        try {
+            let resolved = new URL(nextUrl, baseUrl);
+            let pagePattern = new RegExp("^" + UureadTwDecoder.escapeRegex(chapterBase) + "_\\d+\\.html$", "i");
+            if (pagePattern.test(resolved.pathname) && !visited.has(resolved.href)) {
+                return resolved.href;
+            }
+        } catch {
+            return null;
+        }
         return null;
     }
-    try {
-        let resolved = new URL(nextUrl, baseUrl);
-        let pagePattern = new RegExp("^" + UureadTwDecoder.escapeRegex(chapterBase) + "_\\d+\\.html$", "i");
-        if (pagePattern.test(resolved.pathname) && !visited.has(resolved.href)) {
-            return resolved.href;
-        }
-    } catch {
-        return null;
-    }
-    return null;
-}
 
-decryptChapterContent(dom) {
-    let decoded = UureadTwDecoder.extractAndRun(dom, "#nr");
-    if (!decoded) {
-        let nextBtn = [...dom.querySelectorAll(".operate a")]
-        .find(a => a.textContent.trim() === "下一頁");
-        let href = nextBtn?.getAttribute("href") || "";
-        return (href && !href.startsWith("javascript:")) ? href : null;
-    }
-
-    let jsonStr = UureadTwDecoder.bytesOrStringToText(decoded.output, true);
-    let payload = JSON.parse(jsonStr);
-    let html = "";
-    if (payload && payload.c && payload.o) {
-        for (let key of payload.o) {
-            html += payload.c[key] || "";
+    decryptChapterContent(dom) {
+        let decoded = UureadTwDecoder.extractAndRun(dom, "#nr");
+        if (!decoded) {
+            let nextBtn = [...dom.querySelectorAll(".operate a")]
+                .find(a => a.textContent.trim() === "下一頁");
+            let href = nextBtn?.getAttribute("href") || "";
+            return (href && !href.startsWith("javascript:")) ? href : null;
         }
-    }
 
-    let parsed = util.sanitize(html);
-    if (decoded.targetEl.id === "nr") {
-        decoded.targetEl.textContent = "";
-        for (let node of [...parsed.body.childNodes]) {
-            decoded.targetEl.appendChild(dom.importNode(node, true));
+        let jsonStr = UureadTwDecoder.bytesOrStringToText(decoded.output, true);
+        let payload = JSON.parse(jsonStr);
+        let html = "";
+        if (payload && payload.c && payload.o) {
+            for (let key of payload.o) {
+                html += payload.c[key] || "";
+            }
         }
-    } else {
-        let parent = decoded.targetEl.parentNode;
-        if (parent) {
+
+        let parsed = util.sanitize(html);
+        if (decoded.targetEl.id === "nr") {
+            decoded.targetEl.textContent = "";
             for (let node of [...parsed.body.childNodes]) {
-                parent.insertBefore(dom.importNode(node, true), decoded.targetEl);
+                decoded.targetEl.appendChild(dom.importNode(node, true));
             }
-            parent.removeChild(decoded.targetEl);
+        } else {
+            let parent = decoded.targetEl.parentNode;
+            if (parent) {
+                for (let node of [...parsed.body.childNodes]) {
+                    parent.insertBefore(dom.importNode(node, true), decoded.targetEl);
+                }
+                parent.removeChild(decoded.targetEl);
+            }
         }
+
+        return payload?.n || null;
     }
 
-    return payload?.n || null;
-}
-
-customRawDomToContentStep(chapter, content) {
+    customRawDomToContentStep(chapter, content) {
         if (chapter?.title && chapter.title !== "[placeholder]") {
             chapter.title = this.cleanChapterTitle(chapter.title);
         }
@@ -312,65 +312,65 @@ customRawDomToContentStep(chapter, content) {
         }
     }
 
-findContent(dom) {
-    return dom.querySelector("#nr");
-}
+    findContent(dom) {
+        return dom.querySelector("#nr");
+    }
 
-extractTitleImpl(dom) {
-    return dom.querySelector(".info h2")
+    extractTitleImpl(dom) {
+        return dom.querySelector(".info h2")
     || dom.querySelector("meta[property='og:title']")?.getAttribute("content");
-}
+    }
 
-extractAuthor(dom) {
-    let authorLabel = dom.querySelector(".info-xg a[href*='/author/']");
-    return authorLabel?.textContent?.trim()
+    extractAuthor(dom) {
+        let authorLabel = dom.querySelector(".info-xg a[href*='/author/']");
+        return authorLabel?.textContent?.trim()
     || dom.querySelector("meta[property='og:novel:author']")?.getAttribute("content")?.trim()
     || super.extractAuthor(dom);
-}
-
-extractLanguage() {
-    return "zh";
-}
-
-extractSubject(dom) {
-    let category = dom.querySelector("meta[property='og:novel:category']")?.getAttribute("content")?.trim();
-    if (category) {
-        return category;
     }
-    return dom.querySelector(".bread li:nth-child(3) a")?.textContent?.trim() ?? "";
-}
 
-extractDescription(dom) {
-    return dom.querySelector("#bookintro")?.textContent?.trim()
+    extractLanguage() {
+        return "zh";
+    }
+
+    extractSubject(dom) {
+        let category = dom.querySelector("meta[property='og:novel:category']")?.getAttribute("content")?.trim();
+        if (category) {
+            return category;
+        }
+        return dom.querySelector(".bread li:nth-child(3) a")?.textContent?.trim() ?? "";
+    }
+
+    extractDescription(dom) {
+        return dom.querySelector("#bookintro")?.textContent?.trim()
     || dom.querySelector("meta[property='og:description']")?.getAttribute("content")?.trim()
     || "";
-}
-
-findChapterTitle(dom) {
-    let title = dom.querySelector("h1.chatit");
-    if (title) {
-        title.textContent = this.cleanChapterTitle(title.textContent);
     }
-    return title;
-}
 
-findCoverImageUrl(dom) {
-    let src = util.getFirstImgSrc(dom, ".detail-body-body-img");
-    if (src) {
-        return src;
-    }
-    let ogImage = dom.querySelector("meta[property='og:image']")?.getAttribute("content")?.trim();
-    if (ogImage) {
-        try {
-            return new URL(ogImage, dom.baseURI || "https://www.uuread.tw/").href;
-        } catch {
-            return ogImage;
+    findChapterTitle(dom) {
+        let title = dom.querySelector("h1.chatit");
+        if (title) {
+            title.textContent = this.cleanChapterTitle(title.textContent);
         }
+        return title;
     }
-    return null;
-}
 
-removeUnwantedElementsFromContentElement(element) {
+    findCoverImageUrl(dom) {
+        let src = util.getFirstImgSrc(dom, ".detail-body-body-img");
+        if (src) {
+            return src;
+        }
+        let ogImage = dom.querySelector("meta[property='og:image']")?.getAttribute("content")?.trim();
+        if (ogImage) {
+            try {
+                return new URL(ogImage, dom.baseURI || "https://www.uuread.tw/").href;
+            } catch {
+                return ogImage;
+            }
+        }
+        return null;
+    }
+
+    removeUnwantedElementsFromContentElement(element) {
         util.removeChildElementsMatchingSelector(element, ".txtinfo, #txtright, .bottom-ad, .bottominfo");
         super.removeUnwantedElementsFromContentElement(element);
         util.removeEmptyDivElements(element);
@@ -815,8 +815,8 @@ class UureadTwParserCore {
             let init = null;
             if (!this.isPunc(";")) {
                 init = (this.isKw("var") || this.isKw("let") || this.isKw("const"))
-                ? this.parseVarDecl(false)
-                : this.parseExpr();
+                    ? this.parseVarDecl(false)
+                    : this.parseExpr();
             }
             this.expectPunc(";");
             let test = this.isPunc(";") ? null : this.parseExpr();
@@ -850,8 +850,8 @@ class UureadTwParserCore {
         if (this.isKw("return")) {
             this.next();
             let value = (this.isPunc(";") || this.isPunc("}") || this.peek().type === "eof")
-            ? null
-            : this.parseExpr();
+                ? null
+                : this.parseExpr();
             this.eatPunc(";");
             return { type: "Return", value };
         }
@@ -1309,8 +1309,8 @@ class UureadTwRuntime {
 
     evalBlock(blockNode, env, reuseEnv = false) {
         let blockEnv = reuseEnv
-        ? env
-        : { parent: env, vars: Object.create(null), fnScope: env.fnScope };
+            ? env
+            : { parent: env, vars: Object.create(null), fnScope: env.fnScope };
         for (let stmt of blockNode.body) {
             let res = this.evalStmt(stmt, blockEnv);
             if (res) {
@@ -1525,118 +1525,118 @@ class UureadTwRuntime {
                     default: throw new Error(`Unsupported unary op: ${node.op}`);
                 }
             }
-                    case "Update": {
-                        let delta = node.op === "++" ? 1 : -1;
-                        if (node.arg.type === "Id") {
-                            let found = this.findVarEnv(env, node.arg.name);
-                            if (!found) {
-                                throw new ReferenceError(`${node.arg.name} is not defined`);
-                            }
-                            let cur = Number(found.vars[node.arg.name]);
-                            let next = cur + delta;
-                            found.vars[node.arg.name] = next;
-                            return node.prefix ? next : cur;
-                        }
-                        if (node.arg.type === "Member") {
-                            let obj = this.evalExpr(node.arg.obj, env);
-                            let prop = node.arg.computed ? this.evalExpr(node.arg.prop, env) : node.arg.prop;
-                            let cur = Number(this.readProp(obj, prop));
-                            let next = cur + delta;
-                            this.writeProp(obj, prop, next);
-                            return node.prefix ? next : cur;
-                        }
-                        throw new Error("Invalid update target");
+            case "Update": {
+                let delta = node.op === "++" ? 1 : -1;
+                if (node.arg.type === "Id") {
+                    let found = this.findVarEnv(env, node.arg.name);
+                    if (!found) {
+                        throw new ReferenceError(`${node.arg.name} is not defined`);
                     }
-                    case "Assign": {
-                        if (node.left.type === "Id") {
-                            let found = this.findVarEnv(env, node.left.name);
-                            let targetVars = found ? found.vars : env.fnScope.vars;
-                            let val = this.evalExpr(node.right, env);
-                            if (node.op === "=") {
-                                targetVars[node.left.name] = val;
-                                return val;
-                            }
-                            let next = this.applyCompound(node.op, targetVars[node.left.name], val);
-                            targetVars[node.left.name] = next;
-                            return next;
-                        }
-                        if (node.left.type === "Member") {
-                            let obj = this.evalExpr(node.left.obj, env);
-                            let prop = node.left.computed ? this.evalExpr(node.left.prop, env) : node.left.prop;
-                            let val = this.evalExpr(node.right, env);
-                            if (node.op === "=") {
-                                return this.writeProp(obj, prop, val);
-                            }
-                            let cur = this.readProp(obj, prop);
-                            let next = this.applyCompound(node.op, cur, val);
-                            return this.writeProp(obj, prop, next);
-                        }
-                        throw new Error("Invalid assignment target");
+                    let cur = Number(found.vars[node.arg.name]);
+                    let next = cur + delta;
+                    found.vars[node.arg.name] = next;
+                    return node.prefix ? next : cur;
+                }
+                if (node.arg.type === "Member") {
+                    let obj = this.evalExpr(node.arg.obj, env);
+                    let prop = node.arg.computed ? this.evalExpr(node.arg.prop, env) : node.arg.prop;
+                    let cur = Number(this.readProp(obj, prop));
+                    let next = cur + delta;
+                    this.writeProp(obj, prop, next);
+                    return node.prefix ? next : cur;
+                }
+                throw new Error("Invalid update target");
+            }
+            case "Assign": {
+                if (node.left.type === "Id") {
+                    let found = this.findVarEnv(env, node.left.name);
+                    let targetVars = found ? found.vars : env.fnScope.vars;
+                    let val = this.evalExpr(node.right, env);
+                    if (node.op === "=") {
+                        targetVars[node.left.name] = val;
+                        return val;
                     }
-                    case "Binary": {
-                        if (node.op === "&&") {
-                            let l = this.evalExpr(node.left, env);
-                            return l ? this.evalExpr(node.right, env) : l;
-                        }
-                        if (node.op === "||") {
-                            let l = this.evalExpr(node.left, env);
-                            return l ? l : this.evalExpr(node.right, env);
-                        }
-                        let l = this.evalExpr(node.left, env);
-                        let r = this.evalExpr(node.right, env);
-                        switch (node.op) {
-                            case "+": return l + r;
-                            case "-": return l - r;
-                            case "*": return l * r;
-                            case "/": return l / r;
-                            case "%": return l % r;
-                            case "<<": return l << r;
-                            case ">>": return l >> r;
-                            case ">>>": return l >>> r;
-                            case "<": return l < r;
-                            case "<=": return l <= r;
-                            case ">": return l > r;
-                            case ">=": return l >= r;
-                            case "==": return l == r; // eslint-disable-line eqeqeq
-                            case "!=": return l != r; // eslint-disable-line eqeqeq
-                            case "===": return l === r;
-                            case "!==": return l !== r;
-                            case "&": return l & r;
-                            case "^": return l ^ r;
-                            case "|": return l | r;
-                            default: throw new Error(`Unsupported binary op: ${node.op}`);
-                        }
+                    let next = this.applyCompound(node.op, targetVars[node.left.name], val);
+                    targetVars[node.left.name] = next;
+                    return next;
+                }
+                if (node.left.type === "Member") {
+                    let obj = this.evalExpr(node.left.obj, env);
+                    let prop = node.left.computed ? this.evalExpr(node.left.prop, env) : node.left.prop;
+                    let val = this.evalExpr(node.right, env);
+                    if (node.op === "=") {
+                        return this.writeProp(obj, prop, val);
                     }
-                            case "Cond":
-                                return this.evalExpr(node.test, env)
-                                ? this.evalExpr(node.consequent, env)
-                                : this.evalExpr(node.alternate, env);
-                            case "New": {
-                                let ctor = this.evalExpr(node.callee, env);
-                                if (!this.allowedCtors.has(ctor)) {
-                                    throw new Error("Constructor not allowed in decoder.");
-                                }
-                                let args = node.args.map(a => this.evalExpr(a, env));
-                                return new ctor(...args);
-                            }
-                            case "Call": {
-                                let target = undefined;
-                                let fn;
-                                let methodName = null;
-                                if (node.callee.type === "Member") {
-                                    target = this.evalExpr(node.callee.obj, env);
-                                    methodName = node.callee.computed
-                                    ? String(this.evalExpr(node.callee.prop, env))
-                                    : node.callee.prop;
-                                    fn = this.readProp(target, methodName);
-                                } else {
-                                    fn = this.evalExpr(node.callee, env);
-                                }
-                                let args = node.args.map(a => this.evalExpr(a, env));
-                                if (typeof fn !== "function") {
-                                    throw new TypeError("Attempted to call a non-function.");
-                                }
-                                let allowed = this.interpretedFns.has(fn)
+                    let cur = this.readProp(obj, prop);
+                    let next = this.applyCompound(node.op, cur, val);
+                    return this.writeProp(obj, prop, next);
+                }
+                throw new Error("Invalid assignment target");
+            }
+            case "Binary": {
+                if (node.op === "&&") {
+                    let l = this.evalExpr(node.left, env);
+                    return l ? this.evalExpr(node.right, env) : l;
+                }
+                if (node.op === "||") {
+                    let l = this.evalExpr(node.left, env);
+                    return l ? l : this.evalExpr(node.right, env);
+                }
+                let l = this.evalExpr(node.left, env);
+                let r = this.evalExpr(node.right, env);
+                switch (node.op) {
+                    case "+": return l + r;
+                    case "-": return l - r;
+                    case "*": return l * r;
+                    case "/": return l / r;
+                    case "%": return l % r;
+                    case "<<": return l << r;
+                    case ">>": return l >> r;
+                    case ">>>": return l >>> r;
+                    case "<": return l < r;
+                    case "<=": return l <= r;
+                    case ">": return l > r;
+                    case ">=": return l >= r;
+                    case "==": return l == r; // eslint-disable-line eqeqeq
+                    case "!=": return l != r; // eslint-disable-line eqeqeq
+                    case "===": return l === r;
+                    case "!==": return l !== r;
+                    case "&": return l & r;
+                    case "^": return l ^ r;
+                    case "|": return l | r;
+                    default: throw new Error(`Unsupported binary op: ${node.op}`);
+                }
+            }
+            case "Cond":
+                return this.evalExpr(node.test, env)
+                    ? this.evalExpr(node.consequent, env)
+                    : this.evalExpr(node.alternate, env);
+            case "New": {
+                let ctor = this.evalExpr(node.callee, env);
+                if (!this.allowedCtors.has(ctor)) {
+                    throw new Error("Constructor not allowed in decoder.");
+                }
+                let args = node.args.map(a => this.evalExpr(a, env));
+                return new ctor(...args);
+            }
+            case "Call": {
+                let target = undefined;
+                let fn;
+                let methodName = null;
+                if (node.callee.type === "Member") {
+                    target = this.evalExpr(node.callee.obj, env);
+                    methodName = node.callee.computed
+                        ? String(this.evalExpr(node.callee.prop, env))
+                        : node.callee.prop;
+                    fn = this.readProp(target, methodName);
+                } else {
+                    fn = this.evalExpr(node.callee, env);
+                }
+                let args = node.args.map(a => this.evalExpr(a, env));
+                if (typeof fn !== "function") {
+                    throw new TypeError("Attempted to call a non-function.");
+                }
+                let allowed = this.interpretedFns.has(fn)
                                 || this.allowedCallables.has(fn)
                                 || (methodName != null
                                 && this.allowedMethods.has(methodName)
@@ -1644,13 +1644,13 @@ class UureadTwRuntime {
                                 || Array.isArray(target)
                                 || ArrayBuffer.isView(target)
                                 || target instanceof TextDecoder));
-                                if (!allowed) {
-                                    throw new Error(`Call to '${methodName || "function"}' is not allowed.`);
-                                }
-                                return fn.apply(target, args);
-                            }
-                            default:
-                                throw new Error(`Unsupported expression: ${node.type}`);
+                if (!allowed) {
+                    throw new Error(`Call to '${methodName || "function"}' is not allowed.`);
+                }
+                return fn.apply(target, args);
+            }
+            default:
+                throw new Error(`Unsupported expression: ${node.type}`);
         }
     }
 }
