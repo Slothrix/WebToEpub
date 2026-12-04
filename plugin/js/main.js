@@ -432,7 +432,17 @@ var main = (function() {
         let url = getValueFromUiField("startingUrlInput");
         getLoadAndAnalyseButton().disabled = true;
         try {
-            let xhr = await HttpClient.wrapFetch(url);
+            let manualSelect = getManuallySelectParserTag().value;
+            let preParser = util.isNullOrEmpty(manualSelect)
+                ? parserFactory.fetchByUrl(url)
+                : parserFactory.manuallySelectParser(manualSelect);
+            let xhr;
+            if (typeof preParser?.fetchInitialDom === "function") {
+                preParser.onUserPreferencesUpdate?.(userPreferences);
+                xhr = await preParser.fetchInitialDom(url);
+            } else {
+                xhr = await HttpClient.wrapFetch(url);
+            }
             await populateControlsWithDom(url, xhr.responseXML, libraryContext);
             getLoadAndAnalyseButton().disabled = false;
         } catch (error) {
