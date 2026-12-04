@@ -254,3 +254,35 @@ When creating a new parser, follow these required steps:
 - **Vanilla JavaScript**: Use standard modern JavaScript (ES6+ / async-await). Do not introduce external npm dependencies into client-side parser scripts.
 - **Preserve User Preferences**: Never force behavior changes on users without a preference toggle. If adding new options, expose them via `populateUIImpl()` and default them to off/safe behavior.
 - **Respect Anti-Scraping Etiquette**: Set an appropriate `this.minimumThrottle` when scraping sensitive sites to avoid IP bans.
+
+---
+
+## 7. Migrating Parsers to Dual TOC & TOC URL Indexing
+
+When updating an existing parser or writing a new parser, use the guidelines below so it integrates with **Dual TOC (`Latest Chapters` + `All Chapters`)** and **TOC URL Indexing**.
+
+### A. Dual TOC (`Latest Chapters` + `All Chapters`) Migration
+1. **Do NOT modify `getChapterUrls(dom, chapterUrlsUI)`**: Keep it as the **`All Chapters` (Full TOC)** implementation so single-TOC fallback remains intact.
+2. **Opt in via `getLatestChapterUrls(dom, chapterUrlsUI)`**: Only define `async getLatestChapterUrls(dom, chapterUrlsUI)` on parsers whose site exposes a separate `Latest Chapters` list in addition to `All Chapters`. If `getLatestChapterUrls` is omitted, WebToEpub falls back to existing single-TOC behavior.
+3. **Declare `Latest Chapters` ordering in the constructor**:
+   - Set `this.latestChapterListOrder = "ascending"` (default, oldest-first) or `"descending"` (newest-first, e.g., when a site lists latest updates from newest to oldest).
+   - Return `null` from `getLatestChapterUrls` if a page does not contain the latest-chapters section; the framework will safely ignore it.
+4. **Do NOT manually merge or deduplicate**: `Parser.mergeLatestAndAllChapters()` automatically deduplicates by normalized URL and preserves order in both workflows:
+   - **Library `Update` / `Search new Chapters`**: Calls `getLatestChapterUrls` first, then `getChapterUrls` (incremental last page if indexed, or full TOC if reindexing), and merges both.
+   - **Normal parsing**: Compares `getChapterUrls` and `getLatestChapterUrls` and merges any missing chapters without duplicates.
+
+### B. Multi-Page TOC URL Indexing Migration
+1. **Single-page TOC parsers**: No changes needed.
+2. **Standard `Parser.js` pagination helpers (`getChaptersFromAllTocPages` / `walkTocPages`)**:
+   - Forward-ordered (`this.tocOrder = "ascending"`, default) parsers using `getChaptersFromAllTocPages` or stateless `walkTocPages` automatically cache their final TOC URL and resume from it during Library updates/searches.
+   - Reverse-ordered (newest-first on page 1) parsers using `getChaptersFromAllTocPages` or `walkTocPages` only need `this.tocOrder = "descending";` in their constructor.
+3. **Custom URL-paginated loops in `getChapterUrls`** (like `ScribblehubParser.js`):
+   - Set `this.tocOrder = "ascending"` (default) or `"descending"` in the constructor.
+   - During incremental runs (`this.isIncrementalTocIndexing()`):
+     - **If `"descending"` (newest-first)**: Start at page 1, stop fetching further pages as soon as `this.hasAnyCachedChapter(pageChapters)` returns `true`, call `this.setTocIncrementalHandled(lastTocUrl, pageState)`, and return the newly fetched slice (preserving the parser's normal return orientation, e.g., `.reverse()`).
+     - **If `"ascending"` (oldest-first)**: Start at `this.tocIndexContext.lastTocUrl`, fetch forward only, call `this.setTocIncrementalHandled(newLastTocUrl, newPageState)`, and return the newly fetched chapters.
+   - During full runs (`!this.isIncrementalTocIndexing()` and `this.tocIndexContext?.enabled`): Call `this.recordTocIndexState(lastTocUrl, pageState)` with the final TOC URL and state.
+4. **JavaScript / Interaction / Same-URL API-paginated TOCs** (like `XsNetworkParser.js`):
+   - During full runs (`this.tocIndexContext?.enabled`), call `this.recordTocIndexState(bookUrl, { type: "pageNumber", direction: "ascending", lastPageNumber: maxPage })`.
+   - During incremental runs (`this.isIncrementalTocIndexing()`), read `this.tocIndexContext?.lastPageState?.lastPageNumber`, validate it against available pages, fetch only pages `>= lastPageNumber` (skipping network cipher/config fetches if no remote pages are needed), call `this.setTocIncrementalHandled(bookUrl, updatedPageState)`, and return the fetched slice.
+   - If the cached state is invalid or out of range (e.g., site pagination shrank), fall back to fetching all pages and call `this.recordTocIndexState(...)` instead of `this.setTocIncrementalHandled(...)`.

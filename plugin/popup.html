@@ -172,6 +172,7 @@
                             <tr>
                                 <td id="LibTemplateLibraryUses">Library uses: </td>
                                 <td colspan="2"><button id="LibTemplateUpdateAll">__MSG_button_Lib_Template_Update_All__</button></td>
+                                <td colspan="2"><button id="LibTemplateReindexAll">__MSG_button_Lib_Template_Reindex_All__</button></td>
                                 <td colspan="2"><button id="LibTemplateClearLibrary">__MSG_button_Lib_Template_Clear_Library__</button></td>
                                 <td colspan="2"><button id="LibTemplateExportLibrary">__MSG_button_Lib_Template_Export_Library__</button></td>
                                 <td colspan="2"><button id="LibTemplateImportEpubButton">__MSG_button_Lib_Template_Import_Library__</button></td>
@@ -192,6 +193,7 @@
                                     <button id="LibTemplateDeleteEpub">__MSG_button_Lib_Template_Delete_EPUB__</button>
                                     <button id="LibTemplateSearchNewChapter">__MSG_button_Lib_Template_Search_new_Chapters__</button>
                                     <button id="LibTemplateUpdateNewChapter">__MSG_button_Lib_Template_Update_new_Chapters__</button>
+                                    <button id="LibTemplateReindex">__MSG_button_Lib_Template_Reindex__</button>
                                     <button id="LibTemplateDownload">__MSG_button_Lib_Template_Download_EPUB__</button>
                                     <label style="cursor: pointer;">
                                         <button id="LibTemplateMergeUploadButton" style="pointer-events: none;">__MSG_button_Lib_Template_Add_Chapter_from_different_EPUB__</button>
@@ -484,6 +486,22 @@
                     <tr id="dynamicPaddingRow">
                         <td><input id="dynamicPaddingCheckbox" type="checkbox" name="dynamicPaddingCheckbox" value="true"></td>
                         <td>__MSG_label_Dynamic_Padding__</td>
+                    </tr>
+                    <tr id="tocUrlIndexingRow">
+                        <td><input id="tocUrlIndexingCheckbox" type="checkbox" name="tocUrlIndexingCheckbox" value="false"></td>
+                        <td>
+                            <span class="i18n">__MSG_label_Toc_Url_Indexing__</span>
+                            <span id="tocReindexOptionsContainer" hidden="hidden" style="margin-left: 8px;">
+                                <select id="tocReindexIntervalDays" name="tocReindexIntervalDays" style="width: auto;">
+                                    <option value="0">__MSG_option_Toc_Reindex_Manual__</option>
+                                    <option value="3">3</option>
+                                    <option value="7">7</option>
+                                    <option value="15" selected="selected">15</option>
+                                    <option value="30">30</option>
+                                </select>
+                                <span class="i18n" style="margin-left: 6px;">__MSG_label_Toc_Reindex_Interval_Days__</span>
+                            </span>
+                        </td>
                     </tr>
                     <tr id="chaptersPageInChapterListRow">
                         <td><input id="chaptersPageInChapterListCheckbox" type="checkbox" name="chaptersPageInChapterListbox" value="false"></td>

@@ -51,6 +51,10 @@
 		"message": "Update all",
 		"description": "Label on button to Update all Epubs"
 	},
+	"__MSG_button_Lib_Template_Reindex_All__": {
+		"message": "Reindex All",
+		"description": "Label on button to rebuild TOC URL indexes for all Library EPUBs"
+	},
 	"__MSG_button_Lib_Template_Delete_EPUB__": {
 		"message": "Delete EPUB",
 		"description": "Label on button to Delete EPUB"
@@ -62,6 +66,10 @@
 	"__MSG_button_Lib_Template_Update_new_Chapters__": {
 		"message": "Update",
 		"description": "Label on button to Update new Chapters"
+	},
+	"__MSG_button_Lib_Template_Reindex__": {
+		"message": "Reindex",
+		"description": "Label on button to rebuild the TOC URL index for this Library EPUB"
 	},
 	"__MSG_button_Lib_Template_Download_EPUB__": {
 		"message": "Download EPUB",
@@ -258,6 +266,18 @@
 	"__MSG_label_Dynamic_Padding__": {
 		"message": "Dynamic Padding",
 		"description": "Label for checkbox to auto-pad chapter filenames based on chapter count"
+	},
+	"__MSG_label_Toc_Url_Indexing__": {
+		"message": "TOC URL Indexing",
+		"description": "Label for checkbox to cache TOC URLs and resume multi-page TOC checks from the last indexed page"
+	},
+	"__MSG_option_Toc_Reindex_Manual__": {
+		"message": "Manual Only",
+		"description": "Option to disable automatic periodic full TOC reindexing and show manual Reindex buttons"
+	},
+	"__MSG_label_Toc_Reindex_Interval_Days__": {
+		"message": "Full Reindex Interval (Days)",
+		"description": "Label beside the dropdown controlling how many days elapse before a full TOC reindex runs"
 	},
 	"__MSG_button_Lib_Template_Rebuild_Library__": {
 		"message": "Standardize Library",

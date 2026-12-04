@@ -37,7 +37,7 @@ var main = (function() {
     }
 
     // extract urls from DOM and populate control
-    async function processInitialHtml(url, dom) {
+    async function processInitialHtml(url, dom, libraryContext = null) {
         if (setParser(url, dom)) {
             try {
                 userPreferences.addObserver(parser);
@@ -56,7 +56,7 @@ var main = (function() {
                 ErrorLog.showErrorMessage(error);
             }
             try {
-                await parser.onLoadFirstPage(url, dom);
+                await parser.onLoadFirstPage(url, dom, libraryContext);
             } catch (error) {
                 ErrorLog.showErrorMessage(error);
             }
@@ -312,14 +312,15 @@ var main = (function() {
         return hasCurrentTab;
     }
 
-    async function populateControlsWithDom(url, dom) {
+    async function populateControlsWithDom(url, dom, libraryContext = null) {
         initialWebPage = dom;
         setUiFieldToValue("startingUrlInput", url);
 
-        // set the base tag, in case server did not supply it 
+        // set the base tag, in case server did not supply it
         util.setBaseTag(url, initialWebPage);
-        await processInitialHtml(url, initialWebPage);
-        if (document.getElementById("autosearchmetadataCheckbox").checked == true) {
+        await processInitialHtml(url, initialWebPage, libraryContext);
+        if (!libraryContext?.forceFullReindex
+            && (document.getElementById("autosearchmetadataCheckbox").checked == true)) {
             await autosearchadditionalmetadata();
         }
     }
@@ -417,12 +418,22 @@ var main = (function() {
     }
 
     async function onLoadAndAnalyseButtonClick() {
+        let libraryContext = (this?.dataset?.libepubid != null)
+            ? {
+                libId: this.dataset.libepubid,
+                forceFullReindex: this.dataset.libforceReindex === "yes",
+                isLibraryAction: true
+            }
+            : null;
+        if ((libraryContext == null) && (typeof Library !== "undefined")) {
+            Library.clearActiveSearch();
+        }
         // load page via XmlHTTPRequest
         let url = getValueFromUiField("startingUrlInput");
         getLoadAndAnalyseButton().disabled = true;
         try {
             let xhr = await HttpClient.wrapFetch(url);
-            await populateControlsWithDom(url, xhr.responseXML);
+            await populateControlsWithDom(url, xhr.responseXML, libraryContext);
             getLoadAndAnalyseButton().disabled = false;
         } catch (error) {
             getLoadAndAnalyseButton().disabled = false;
@@ -457,6 +468,10 @@ var main = (function() {
     function resetUI() {
         initialWebPage = null;
         parser = null;
+        window.workInProgress = false;
+        if (typeof Library !== "undefined") {
+            Library.clearActiveSearch();
+        }
         let metaInfo = new EpubMetaInfo();
         metaInfo.uuid = "";
         populateMetaInfo(metaInfo);

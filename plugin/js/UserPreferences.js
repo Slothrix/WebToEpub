@@ -124,6 +124,8 @@ class UserPreferences { // eslint-disable-line no-unused-vars
         this.standardizeFilenames = this.addPreference("standardizeFilenames", "standardizeFilenamesCheckbox", false);
         this.standardizeFilenamesMode = this.addPreference("standardizeFilenamesMode", "standardizeFilenamesMode", "incremental");
         this.dynamicPadding = this.addPreference("dynamicPadding", "dynamicPaddingCheckbox", false);
+        this.tocUrlIndexing = this.addPreference("tocUrlIndexing", "tocUrlIndexingCheckbox", false);
+        this.tocReindexIntervalDays = this.addPreference("tocReindexIntervalDays", "tocReindexIntervalDays", "15");
         this.lesstags = this.addPreference("lesstags", "lesstagsCheckbox", true);
         this.autosearchmetadata = this.addPreference("autosearchmetadata", "autosearchmetadataCheckbox", false);
         this.noAdditionalMetadata = this.addPreference("noAdditionalMetadata", "noAdditionalMetadataCheckbox", true);
@@ -179,8 +181,13 @@ class UserPreferences { // eslint-disable-line no-unused-vars
         }
 
         UserPreferences.updateStandardizeFilenamesUi();
+        UserPreferences.updateTocUrlIndexingUi();
         this.writeToLocalStorage();
         this.notifyObserversOfChange();
+        let libSection = document.getElementById("hiddenBibSection");
+        if (libSection && !libSection.hidden && (typeof Library !== "undefined")) {
+            Library.LibRenderSavedEpubs();
+        }
     }
 
     notifyObserversOfChange() {
@@ -195,6 +202,7 @@ class UserPreferences { // eslint-disable-line no-unused-vars
         }
         UserPreferences.SetTheme();
         UserPreferences.updateStandardizeFilenamesUi();
+        UserPreferences.updateTocUrlIndexingUi();
     }
 
     static updateStandardizeFilenamesUi() {
@@ -202,6 +210,14 @@ class UserPreferences { // eslint-disable-line no-unused-vars
         let modeSelect = document.getElementById("standardizeFilenamesMode");
         if (checkbox && modeSelect) {
             modeSelect.hidden = !checkbox.checked;
+        }
+    }
+
+    static updateTocUrlIndexingUi() {
+        let checkbox = document.getElementById("tocUrlIndexingCheckbox");
+        let container = document.getElementById("tocReindexOptionsContainer");
+        if (checkbox && container) {
+            container.hidden = !checkbox.checked;
         }
     }
 

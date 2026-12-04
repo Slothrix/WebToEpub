@@ -33,6 +33,7 @@ class ParserState {
     constructor() {
         this.webPages = new Map();
         this.chapterListUrl = null;
+        this.tocIndexSnapshot = null;
     }
 
     setPagesToFetch(urls) {
@@ -58,12 +59,16 @@ class Parser {
         this.state = new ParserState();
         this.imageCollector = imageCollector || new ImageCollector();
         this.userPreferences = null;
+        this.tocOrder = "ascending";
+        this.latestChapterListOrder = "ascending";
+        this.tocIndexContext = null;
     }
 
     copyState(otherParser) {
         this.state = otherParser.state;
         this.imageCollector.copyState(otherParser.imageCollector);
         this.userPreferences = otherParser.userPreferences;
+        this.tocIndexContext = otherParser.tocIndexContext;
     }
 
     setPagesToFetch(urls) {
@@ -561,21 +566,316 @@ class Parser {
         // do nothing, derived class overrides as required
     }
 
+    hasDualToc() {
+        return (typeof this.getLatestChapterUrls === "function")
+            && (typeof this.getChapterUrls === "function");
+    }
+
+    getTocOrder() {
+        return (this.tocOrder === "descending") ? "descending" : "ascending";
+    }
+
+    getLatestChapterListOrder() {
+        return (this.latestChapterListOrder === "descending") ? "descending" : "ascending";
+    }
+
+    isIncrementalTocIndexing() {
+        return Boolean(this.tocIndexContext?.enabled)
+            && (this.tocIndexContext.mode === "incremental");
+    }
+
+    hasAnyCachedChapter(chapters) {
+        if (!this.isIncrementalTocIndexing() || !Array.isArray(chapters)) {
+            return false;
+        }
+        let cachedSet = this.tocIndexContext.cachedChapterUrlSet;
+        if ((cachedSet == null) || (cachedSet.size === 0)) {
+            return false;
+        }
+        return chapters.some(
+            ch => (ch != null)
+                && (ch.sourceUrl != null)
+                && cachedSet.has(util.normalizeUrlForCompare(ch.sourceUrl))
+        );
+    }
+
+    recordTocIndexState(lastTocUrl, lastPageState) {
+        if (this.tocIndexContext?.enabled) {
+            if (lastTocUrl != null) {
+                this.tocIndexContext.resultLastTocUrl = lastTocUrl;
+            }
+            if (lastPageState !== undefined) {
+                this.tocIndexContext.resultLastPageState = lastPageState;
+            }
+        }
+    }
+
+    setTocIncrementalHandled(lastTocUrl, lastPageState) {
+        if (this.tocIndexContext?.enabled) {
+            this.tocIndexContext.didIncrementalFetch = true;
+            this.recordTocIndexState(lastTocUrl, lastPageState);
+        }
+    }
+
+    static serializeChaptersForIndex(chapters) {
+        if (!Array.isArray(chapters)) {
+            return [];
+        }
+        return chapters
+            .filter(ch => (ch != null) && !util.isNullOrEmpty(ch.sourceUrl))
+            .map(ch => {
+                let entry = {
+                    sourceUrl: ch.sourceUrl,
+                    title: ch.title ?? ""
+                };
+                if (ch.newArc != null) {
+                    entry.newArc = ch.newArc;
+                }
+                if (ch.isIncludeable === false) {
+                    entry.isIncludeable = false;
+                }
+                return entry;
+            });
+    }
+
+    static cloneIndexedChapter(chapter) {
+        let copy = {
+            sourceUrl: chapter.sourceUrl,
+            title: chapter.title ?? "",
+            newArc: chapter.newArc ?? null
+        };
+        if (chapter.isIncludeable === false) {
+            copy.isIncludeable = false;
+        }
+        return copy;
+    }
+
+    resolveIncrementalChapters(fetchedChapters) {
+        if (!this.isIncrementalTocIndexing() || !this.tocIndexContext.didIncrementalFetch) {
+            return fetchedChapters;
+        }
+        return this.mergeIncrementalChapters(this.tocIndexContext.cachedChapters, fetchedChapters);
+    }
+
+    mergeIncrementalChapters(cachedChapters, fetchedChapters) {
+        let result = [];
+        let byNormalizedUrl = new Map();
+
+        let addChapter = (ch, fromCache) => {
+            if ((ch == null) || util.isNullOrEmpty(ch.sourceUrl)) {
+                return;
+            }
+            let key = util.normalizeUrlForCompare(ch.sourceUrl);
+            let existing = byNormalizedUrl.get(key);
+            if (existing != null) {
+                if (!fromCache) {
+                    if (!util.isNullOrEmpty(ch.title)) {
+                        existing.title = ch.title;
+                    }
+                    if (ch.newArc != null) {
+                        existing.newArc = ch.newArc;
+                    }
+                    if (ch.isIncludeable === false) {
+                        existing.isIncludeable = false;
+                    } else if (existing.isIncludeable === false) {
+                        delete existing.isIncludeable;
+                    }
+                }
+                return;
+            }
+            let item = fromCache ? Parser.cloneIndexedChapter(ch) : ch;
+            byNormalizedUrl.set(key, item);
+            result.push(item);
+        };
+
+        if (Array.isArray(cachedChapters)) {
+            for (let ch of cachedChapters) {
+                addChapter(ch, true);
+            }
+        }
+        if (Array.isArray(fetchedChapters)) {
+            for (let ch of fetchedChapters) {
+                addChapter(ch, false);
+            }
+        }
+        return result;
+    }
+
+    mergeLatestAndAllChapters(allChapters, latestChapters) {
+        let baseList = Array.isArray(allChapters) ? [...allChapters] : [];
+        if (!Array.isArray(latestChapters) || (latestChapters.length === 0)) {
+            return baseList;
+        }
+
+        let orderedLatest = (this.getLatestChapterListOrder() === "descending")
+            ? [...latestChapters].reverse()
+            : [...latestChapters];
+
+        let dedupedLatest = [];
+        let seenLatest = new Set();
+        for (let ch of orderedLatest) {
+            if ((ch == null) || util.isNullOrEmpty(ch.sourceUrl)) {
+                continue;
+            }
+            let key = util.normalizeUrlForCompare(ch.sourceUrl);
+            if (!seenLatest.has(key)) {
+                seenLatest.add(key);
+                dedupedLatest.push(ch);
+            }
+        }
+
+        let indexByUrl = new Map();
+        let rebuildIndex = () => {
+            indexByUrl.clear();
+            for (let i = 0; i < baseList.length; i++) {
+                let ch = baseList[i];
+                if ((ch != null) && !util.isNullOrEmpty(ch.sourceUrl)) {
+                    let key = util.normalizeUrlForCompare(ch.sourceUrl);
+                    if (!indexByUrl.has(key)) {
+                        indexByUrl.set(key, i);
+                    }
+                }
+            }
+        };
+        rebuildIndex();
+
+        let lastMatchedIndex = null;
+        for (let i = 0; i < dedupedLatest.length; i++) {
+            let candidate = dedupedLatest[i];
+            let key = util.normalizeUrlForCompare(candidate.sourceUrl);
+            if (indexByUrl.has(key)) {
+                lastMatchedIndex = indexByUrl.get(key);
+                continue;
+            }
+
+            let nextMatchedIndex = null;
+            for (let j = i + 1; j < dedupedLatest.length; j++) {
+                let nextKey = util.normalizeUrlForCompare(dedupedLatest[j].sourceUrl);
+                if (indexByUrl.has(nextKey)) {
+                    let foundIdx = indexByUrl.get(nextKey);
+                    if ((lastMatchedIndex == null) || (foundIdx >= lastMatchedIndex)) {
+                        nextMatchedIndex = foundIdx;
+                        break;
+                    }
+                }
+            }
+
+            let insertAt;
+            if (nextMatchedIndex != null) {
+                insertAt = nextMatchedIndex;
+            } else if (lastMatchedIndex != null) {
+                insertAt = lastMatchedIndex + 1;
+            } else {
+                insertAt = baseList.length;
+            }
+            baseList.splice(insertAt, 0, candidate);
+            rebuildIndex();
+            lastMatchedIndex = insertAt;
+        }
+        return baseList;
+    }
+
     // called when plugin has obtained the first web page
-    async onLoadFirstPage(url, firstPageDom) {
+    async onLoadFirstPage(url, firstPageDom, libraryContext = null) {
         this.state.firstPageDom = firstPageDom;
         this.state.chapterListUrl = url;
+        this.state.tocIndexSnapshot = null;
         let chapterUrlsUI = new ChapterUrlsUI(this);
         this.userPreferences.setReadingListCheckbox(url);
 
+        let isLibraryLoad = Boolean(libraryContext?.isLibraryAction && (libraryContext?.libId != null));
+        let tocIndexingEnabled = Boolean(this.userPreferences?.tocUrlIndexing?.value);
+        let existingIndex = null;
+
         try {
             let sourceChaptersPromise = this.userPreferences.readingList.prefetchSourceChapters(url);
-            let chapters = await this.getChapterUrls(firstPageDom, chapterUrlsUI);
+            if (isLibraryLoad && tocIndexingEnabled && (typeof Library !== "undefined")) {
+                existingIndex = await Library.LibGetTocIndex(libraryContext.libId);
+            }
+
+            let intervalDays = parseInt(this.userPreferences?.tocReindexIntervalDays?.value ?? "15", 10);
+            let hasCachedIndex = (existingIndex != null)
+                && Array.isArray(existingIndex.chapters)
+                && (existingIndex.chapters.length > 0)
+                && ((existingIndex.lastTocUrl != null) || (existingIndex.lastPageState != null));
+            let isExpired = (intervalDays > 0)
+                && ((existingIndex?.indexTime == null)
+                    || ((Date.now() - existingIndex.indexTime) >= (intervalDays * 24 * 60 * 60 * 1000)));
+            let shouldFullReindex = !isLibraryLoad
+                || !hasCachedIndex
+                || Boolean(libraryContext?.forceFullReindex)
+                || isExpired;
+
+            this.tocIndexContext = tocIndexingEnabled
+                ? {
+                    enabled: true,
+                    mode: shouldFullReindex ? "full" : "incremental",
+                    cachedChapters: hasCachedIndex ? existingIndex.chapters : [],
+                    cachedChapterUrlSet: new Set(
+                        (hasCachedIndex ? existingIndex.chapters : [])
+                            .filter(ch => (ch != null) && !util.isNullOrEmpty(ch.sourceUrl))
+                            .map(ch => util.normalizeUrlForCompare(ch.sourceUrl))
+                    ),
+                    lastTocUrl: hasCachedIndex ? existingIndex.lastTocUrl : null,
+                    lastPageState: hasCachedIndex ? existingIndex.lastPageState : null,
+                    resultLastTocUrl: null,
+                    resultLastPageState: null,
+                    didIncrementalFetch: false
+                }
+                : {
+                    enabled: false,
+                    mode: "full",
+                    cachedChapters: [],
+                    cachedChapterUrlSet: new Set(),
+                    lastTocUrl: null,
+                    lastPageState: null,
+                    resultLastTocUrl: null,
+                    resultLastPageState: null,
+                    didIncrementalFetch: false
+                };
+
+            let chapters;
+            if (this.hasDualToc()) {
+                if (isLibraryLoad) {
+                    let latestChapters = await this.getLatestChapterUrls(firstPageDom, chapterUrlsUI);
+                    let fullTocChapters = await this.getChapterUrls(firstPageDom, chapterUrlsUI);
+                    fullTocChapters = this.resolveIncrementalChapters(fullTocChapters);
+                    chapters = this.mergeLatestAndAllChapters(fullTocChapters, latestChapters);
+                } else {
+                    let allChapters = await this.getChapterUrls(firstPageDom, chapterUrlsUI);
+                    let latestChapters = await this.getLatestChapterUrls(firstPageDom, chapterUrlsUI);
+                    chapters = this.mergeLatestAndAllChapters(allChapters, latestChapters);
+                }
+            } else {
+                chapters = await this.getChapterUrls(firstPageDom, chapterUrlsUI);
+                chapters = this.resolveIncrementalChapters(chapters);
+            }
+
             if (this.userPreferences.chaptersPageInChapterList.value) {
                 chapters = this.addFirstPageUrlToWebPages(url, firstPageDom, chapters);
             }
             chapters = this.cleanWebPageUrls(chapters);
             chapters?.forEach(chapter => chapter.title = chapter.title?.trim());
+
+            let snapshot = {
+                mode: this.tocIndexContext.mode,
+                chapters: Parser.serializeChaptersForIndex(chapters),
+                lastTocUrl: this.tocIndexContext.resultLastTocUrl
+                    || this.tocIndexContext.lastTocUrl
+                    || url,
+                lastPageState: this.tocIndexContext.resultLastPageState
+                    || this.tocIndexContext.lastPageState
+                    || null,
+                indexTime: (this.tocIndexContext.mode === "full")
+                    ? Date.now()
+                    : (existingIndex?.indexTime ?? null)
+            };
+            this.state.tocIndexSnapshot = snapshot;
+
+            if (isLibraryLoad && tocIndexingEnabled && (typeof Library !== "undefined")) {
+                await Library.LibSaveTocIndex(libraryContext.libId, snapshot);
+            }
+
             await this.userPreferences.readingList.deselectOldChapters(url, chapters, sourceChaptersPromise);
             chapterUrlsUI.populateChapterUrlsTable(chapters);
             if (0 < chapters.length) {
@@ -589,6 +889,8 @@ class Parser {
             chapterUrlsUI.connectButtonHandlers();
         } catch (err) {
             ErrorLog.showErrorMessage(err);
+        } finally {
+            this.tocIndexContext = null;
         }
     }
 
@@ -884,33 +1186,258 @@ class Parser {
         await util.sleep(manualDelayPerChapterValue);
     }
 
-    async getChaptersFromAllTocPages(chapters, extractPartialChapterList, urlsOfTocPages, chapterUrlsUI, wrapOptions)  {
-        if (0 < chapters.length && 0 < urlsOfTocPages.length) {
-            chapterUrlsUI.showTocProgress(chapters);
+    async getChaptersFromAllTocPages(chapters, extractPartialChapterList, urlsOfTocPages, chapterUrlsUI, wrapOptions) {
+        if (this.isIncrementalTocIndexing()) {
+            let direction = this.getTocOrder();
+            if (urlsOfTocPages.length === 0) {
+                this.setTocIncrementalHandled(
+                    this.state.chapterListUrl || this.tocIndexContext.lastTocUrl,
+                    { type: "urlList", direction: direction, totalPages: 1 }
+                );
+                return chapters;
+            }
+            if (direction === "descending") {
+                if (this.hasAnyCachedChapter(chapters)) {
+                    this.setTocIncrementalHandled(
+                        this.tocIndexContext.lastTocUrl || this.state.chapterListUrl,
+                        { type: "urlList", direction: "descending", totalPages: urlsOfTocPages.length + 1 }
+                    );
+                    return chapters;
+                }
+                if (0 < chapters.length) {
+                    chapterUrlsUI?.showTocProgress(chapters);
+                }
+                for (let url of urlsOfTocPages) {
+                    await this.rateLimitDelay();
+                    let newDom = (await HttpClient.wrapFetch(url, wrapOptions)).responseXML;
+                    let partialList = extractPartialChapterList(newDom);
+                    chapterUrlsUI?.showTocProgress(partialList);
+                    chapters = chapters.concat(partialList);
+                    if (this.hasAnyCachedChapter(partialList)) {
+                        break;
+                    }
+                }
+                this.setTocIncrementalHandled(
+                    this.tocIndexContext.lastTocUrl || this.state.chapterListUrl,
+                    { type: "urlList", direction: "descending", totalPages: urlsOfTocPages.length + 1 }
+                );
+                return chapters;
+            }
+
+            let lastTocUrl = this.tocIndexContext.lastTocUrl;
+            let normalizedLast = lastTocUrl ? util.normalizeUrlForCompare(lastTocUrl) : null;
+            let normalizedFirst = this.state.chapterListUrl
+                ? util.normalizeUrlForCompare(this.state.chapterListUrl)
+                : null;
+            let resumeIndex = normalizedLast
+                ? urlsOfTocPages.findIndex(u => util.normalizeUrlForCompare(u) === normalizedLast)
+                : -1;
+            let isFirstPageLast = (normalizedLast != null) && (normalizedLast === normalizedFirst);
+
+            if ((resumeIndex >= 0) || isFirstPageLast) {
+                let urlsToFetch = (resumeIndex >= 0) ? urlsOfTocPages.slice(resumeIndex) : urlsOfTocPages;
+                let fetched = [];
+                if (isFirstPageLast && (0 < chapters.length)) {
+                    chapterUrlsUI?.showTocProgress(chapters);
+                }
+                for (let url of urlsToFetch) {
+                    await this.rateLimitDelay();
+                    let newDom = (await HttpClient.wrapFetch(url, wrapOptions)).responseXML;
+                    let partialList = extractPartialChapterList(newDom);
+                    chapterUrlsUI?.showTocProgress(partialList);
+                    fetched = fetched.concat(partialList);
+                }
+                let finalUrl = (urlsToFetch.length > 0)
+                    ? urlsToFetch[urlsToFetch.length - 1]
+                    : (this.state.chapterListUrl || null);
+                this.setTocIncrementalHandled(
+                    finalUrl,
+                    { type: "urlList", direction: "ascending", totalPages: urlsOfTocPages.length + 1 }
+                );
+                return (resumeIndex > 0) ? fetched : chapters.concat(fetched);
+            }
+        }
+
+        if ((0 < chapters.length) && (0 < urlsOfTocPages.length)) {
+            chapterUrlsUI?.showTocProgress(chapters);
         }
         for (let url of urlsOfTocPages) {
             await this.rateLimitDelay();
             let newDom = (await HttpClient.wrapFetch(url, wrapOptions)).responseXML;
             let partialList = extractPartialChapterList(newDom);
-            chapterUrlsUI.showTocProgress(partialList);
+            chapterUrlsUI?.showTocProgress(partialList);
             chapters = chapters.concat(partialList);
+        }
+        if (this.tocIndexContext?.enabled) {
+            let finalUrl = (urlsOfTocPages.length > 0)
+                ? urlsOfTocPages[urlsOfTocPages.length - 1]
+                : (this.state.chapterListUrl || null);
+            this.recordTocIndexState(
+                finalUrl,
+                { type: "urlList", direction: this.getTocOrder(), totalPages: urlsOfTocPages.length + 1 }
+            );
         }
         return chapters;
     }
 
-    async walkTocPages(dom, chaptersFromDom, nextTocPageUrl, chapterUrlsUI) {
+    buildWalkSeedChapters(partialList) {
+        let cached = this.tocIndexContext?.cachedChapters || [];
+        if (cached.length === 0) {
+            return [...partialList];
+        }
+        let partialSet = new Set(
+            partialList
+                .filter(ch => (ch != null) && !util.isNullOrEmpty(ch.sourceUrl))
+                .map(ch => util.normalizeUrlForCompare(ch.sourceUrl))
+        );
+        let overlapCount = 0;
+        for (let ch of cached) {
+            if ((ch != null)
+                && !util.isNullOrEmpty(ch.sourceUrl)
+                && partialSet.has(util.normalizeUrlForCompare(ch.sourceUrl))) {
+                overlapCount++;
+            }
+        }
+        let prefixLen = Math.max(0, cached.length - overlapCount);
+        return cached.slice(0, prefixLen).concat(partialList);
+    }
+
+    async walkTocPagesIncremental(dom, chaptersFromDom, nextTocPageUrl, chapterUrlsUI) {
+        let direction = this.getTocOrder();
+        let firstUrl = this.state.chapterListUrl || dom.baseURI || "";
+        let firstUrlNorm = firstUrl ? util.normalizeUrlForCompare(firstUrl) : "";
+
+        if (direction === "descending") {
+            let chapters = chaptersFromDom(dom);
+            let tocUrls = firstUrl ? [firstUrl] : [];
+            let visitedSet = new Set(firstUrlNorm ? [firstUrlNorm] : []);
+            if (!this.hasAnyCachedChapter(chapters)) {
+                let url = nextTocPageUrl(dom, chapters, chapters);
+                if (url != null) {
+                    chapterUrlsUI?.showTocProgress(chapters);
+                }
+                while ((url != null) && !visitedSet.has(util.normalizeUrlForCompare(url))) {
+                    visitedSet.add(util.normalizeUrlForCompare(url));
+                    tocUrls.push(url);
+                    await this.rateLimitDelay();
+                    dom = (await HttpClient.wrapFetch(url)).responseXML;
+                    let partialList = chaptersFromDom(dom);
+                    chapterUrlsUI?.showTocProgress(partialList);
+                    chapters = chapters.concat(partialList);
+                    if (this.hasAnyCachedChapter(partialList)) {
+                        break;
+                    }
+                    url = nextTocPageUrl(dom, chapters, partialList);
+                }
+            }
+            this.setTocIncrementalHandled(
+                this.tocIndexContext.lastTocUrl || tocUrls[tocUrls.length - 1] || null,
+                {
+                    type: "walk",
+                    direction: "descending",
+                    tocUrls: this.tocIndexContext.lastPageState?.tocUrls || tocUrls
+                }
+            );
+            return chapters;
+        }
+
+        let lastTocUrl = this.tocIndexContext.lastTocUrl;
+        let prevTocUrls = this.tocIndexContext.lastPageState?.tocUrls || [];
+        let lastUrlNorm = lastTocUrl ? util.normalizeUrlForCompare(lastTocUrl) : null;
+
+        if ((lastTocUrl != null) && (lastUrlNorm !== firstUrlNorm)) {
+            await this.rateLimitDelay();
+            let lastDom = (await HttpClient.wrapFetch(lastTocUrl)).responseXML;
+            let partialList = chaptersFromDom(lastDom);
+            let seedChapters = this.buildWalkSeedChapters(partialList);
+            let prevEarlierSet = new Set(
+                prevTocUrls
+                    .slice(0, -1)
+                    .filter(Boolean)
+                    .map(u => util.normalizeUrlForCompare(u))
+            );
+            let nextUrl = nextTocPageUrl(lastDom, seedChapters, partialList);
+
+            if ((nextUrl == null) || !prevEarlierSet.has(util.normalizeUrlForCompare(nextUrl))) {
+                chapterUrlsUI?.showTocProgress(partialList);
+                let chapters = [...partialList];
+                let runningSeed = seedChapters;
+                let newVisitedSet = new Set([lastUrlNorm]);
+                let updatedTocUrls = (prevTocUrls.length > 0) ? [...prevTocUrls] : [lastTocUrl];
+                let url = nextUrl;
+
+                while ((url != null)
+                    && !newVisitedSet.has(util.normalizeUrlForCompare(url))
+                    && !prevEarlierSet.has(util.normalizeUrlForCompare(url))) {
+                    newVisitedSet.add(util.normalizeUrlForCompare(url));
+                    updatedTocUrls.push(url);
+                    await this.rateLimitDelay();
+                    let nextDom = (await HttpClient.wrapFetch(url)).responseXML;
+                    let nextPartial = chaptersFromDom(nextDom);
+                    chapterUrlsUI?.showTocProgress(nextPartial);
+                    chapters = chapters.concat(nextPartial);
+                    runningSeed = runningSeed.concat(nextPartial);
+                    url = nextTocPageUrl(nextDom, runningSeed, nextPartial);
+                }
+                this.setTocIncrementalHandled(
+                    updatedTocUrls[updatedTocUrls.length - 1],
+                    { type: "walk", direction: "ascending", tocUrls: updatedTocUrls }
+                );
+                return chapters;
+            }
+        }
+
         let chapters = chaptersFromDom(dom);
+        let tocUrls = firstUrl ? [firstUrl] : [];
+        let visitedSet = new Set(firstUrlNorm ? [firstUrlNorm] : []);
         let url = nextTocPageUrl(dom, chapters, chapters);
         if (url != null) {
-            chapterUrlsUI.showTocProgress(chapters);
+            chapterUrlsUI?.showTocProgress(chapters);
         }
-        while (url != null) {
+        while ((url != null) && !visitedSet.has(util.normalizeUrlForCompare(url))) {
+            visitedSet.add(util.normalizeUrlForCompare(url));
+            tocUrls.push(url);
             await this.rateLimitDelay();
             dom = (await HttpClient.wrapFetch(url)).responseXML;
             let partialList = chaptersFromDom(dom);
-            chapterUrlsUI.showTocProgress(partialList);
+            chapterUrlsUI?.showTocProgress(partialList);
             chapters = chapters.concat(partialList);
             url = nextTocPageUrl(dom, chapters, partialList);
+        }
+        this.setTocIncrementalHandled(
+            tocUrls[tocUrls.length - 1] || null,
+            { type: "walk", direction: "ascending", tocUrls: tocUrls }
+        );
+        return chapters;
+    }
+
+    async walkTocPages(dom, chaptersFromDom, nextTocPageUrl, chapterUrlsUI) {
+        if (this.isIncrementalTocIndexing()) {
+            return await this.walkTocPagesIncremental(dom, chaptersFromDom, nextTocPageUrl, chapterUrlsUI);
+        }
+        let chapters = chaptersFromDom(dom);
+        let firstUrl = this.state.chapterListUrl || dom.baseURI || "";
+        let tocUrls = firstUrl ? [firstUrl] : [];
+        let visitedSet = new Set(tocUrls.map(u => util.normalizeUrlForCompare(u)));
+        let url = nextTocPageUrl(dom, chapters, chapters);
+        if (url != null) {
+            chapterUrlsUI?.showTocProgress(chapters);
+        }
+        while ((url != null) && !visitedSet.has(util.normalizeUrlForCompare(url))) {
+            visitedSet.add(util.normalizeUrlForCompare(url));
+            tocUrls.push(url);
+            await this.rateLimitDelay();
+            dom = (await HttpClient.wrapFetch(url)).responseXML;
+            let partialList = chaptersFromDom(dom);
+            chapterUrlsUI?.showTocProgress(partialList);
+            chapters = chapters.concat(partialList);
+            url = nextTocPageUrl(dom, chapters, partialList);
+        }
+        if (this.tocIndexContext?.enabled) {
+            this.recordTocIndexState(
+                tocUrls[tocUrls.length - 1] || null,
+                { type: "walk", direction: this.getTocOrder(), tocUrls: tocUrls }
+            );
         }
         return chapters;
     }
