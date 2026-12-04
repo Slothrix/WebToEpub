@@ -9,7 +9,7 @@ class UureadTwParser extends Parser {
         this.minimumThrottle = 3000;
     }
 
-    async getChapterUrls(dom, chapterUrlsUI) {
+    async getChapterUrls(dom) {
         let bookUrl = dom.baseURI || "https://www.uuread.tw/";
         this.tocURL = bookUrl;
         let tocDom = dom;
@@ -27,7 +27,6 @@ class UureadTwParser extends Parser {
             throw new Error("Unable to locate uuread.tw table of contents.");
         }
 
-        chapterUrlsUI?.showTocProgress(chapters);
         return chapters;
     }
 

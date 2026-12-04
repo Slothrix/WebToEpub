@@ -9,7 +9,7 @@ class TtksTwParser extends Parser {
         this.minimumThrottle = 3000;
     }
 
-    async getChapterUrls(dom, chapterUrlsUI) {
+    async getChapterUrls(dom) {
         let baseUrl = util.isUrl(dom.baseURI) ? dom.baseURI : "https://ttks.tw/";
         this.tocURL = baseUrl;
 
@@ -37,7 +37,6 @@ class TtksTwParser extends Parser {
             })
             .filter(Boolean);
 
-        chapterUrlsUI?.showTocProgress(chapters);
         return chapters;
     }
 
