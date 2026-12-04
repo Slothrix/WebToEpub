@@ -13,25 +13,96 @@ class XsNetworkParser extends Parser {
     constructor() {
         super();
         this.minimumThrottle = 3000;
+        this.tocOrder = "ascending";
+        this.latestChapterListOrder = "descending";
+    }
+
+    async fetchInitialDom(url) {
+        this.tocURL = url;
+        await this.setNavigationHeaders(new URL("/", url).href);
+        return await HttpClient.wrapFetch(url, this.makeWrapOptions());
+    }
+
+    hasBookPageContent(dom) {
+        if (dom == null) {
+            return false;
+        }
+        return (dom.querySelector(".chapListBody ul, .direList.chapter_list ul") != null)
+            || (dom.querySelector(".bookDetail") != null);
+    }
+
+    async getLatestChapterUrls(dom) {
+        if (this.isChallengePage(dom) || !this.hasBookPageContent(dom)) {
+            return null;
+        }
+        let latestMenu = dom.querySelector(".chapList:not(.chapListBody) ul, .direList:not(.chapter_list) ul");
+        if (latestMenu == null) {
+            return null;
+        }
+        let chapters = util.hyperlinksToChapterList(latestMenu);
+        if (chapters.length === 0) {
+            return null;
+        }
+        for (let chapter of chapters) {
+            chapter.title = this.cleanTitle(chapter.title);
+        }
+        return chapters;
     }
 
     async getChapterUrls(dom, chapterUrlsUI) {
         let bookUrl = util.isUrl(dom.baseURI) ? dom.baseURI : "https://www.shuhaoxs.com/";
         this.tocURL = bookUrl;
 
+        if (this.isChallengePage(dom) || !this.hasBookPageContent(dom)) {
+            dom = (await this.fetchInitialDom(bookUrl)).responseXML;
+        }
+
         let firstChapters = this.extractChaptersFromDom(dom);
         let pageNumbers = this.extractTocPageNumbers(dom);
+        let incremental = this.isIncrementalTocIndexing();
+        let lastState = this.tocIndexContext?.lastPageState;
+        let lastIndexedPage = lastState?.lastPageNumber;
+        let hasValidPageType = (lastState?.type == null) || (lastState.type === "pageNumber");
+
         if (pageNumbers.length <= 1) {
+            let singlePage = pageNumbers[0] ?? 1;
+            let singleState = {
+                type: "pageNumber",
+                direction: "ascending",
+                lastPageNumber: singlePage
+            };
+            let canResumeSingle = incremental
+                && hasValidPageType
+                && (typeof lastIndexedPage === "number")
+                && (lastIndexedPage >= 1)
+                && (lastIndexedPage <= singlePage);
+            if (canResumeSingle) {
+                this.setTocIncrementalHandled(bookUrl, singleState);
+            } else if (this.tocIndexContext?.enabled) {
+                this.recordTocIndexState(bookUrl, singleState);
+            }
             return firstChapters;
         }
 
         let currentPage = this.getCurrentTocPage(dom);
-        let articleId = this.extractArticleId(dom);
-        let cipherConfig = await this.getCipherConfig(dom, bookUrl);
+        let maxPage = pageNumbers[pageNumbers.length - 1];
+        let canResumeIncremental = incremental
+            && hasValidPageType
+            && (typeof lastIndexedPage === "number")
+            && (lastIndexedPage >= 1)
+            && (lastIndexedPage <= maxPage);
+
+        let pagesToFetch = canResumeIncremental
+            ? pageNumbers.filter(p => p >= lastIndexedPage)
+            : pageNumbers;
+
+        let needsNetworkFetch = pagesToFetch.some(p => p !== currentPage);
+        let articleId = needsNetworkFetch ? this.extractArticleId(dom) : null;
+        let cipherConfig = needsNetworkFetch ? await this.getCipherConfig(dom, bookUrl) : null;
 
         let chapters = [];
         try {
-            for (let page of pageNumbers) {
+            for (let page of pagesToFetch) {
                 let pageChapters;
                 if (page === currentPage) {
                     pageChapters = firstChapters;
@@ -46,6 +117,17 @@ class XsNetworkParser extends Parser {
             }
         } finally {
             await this.setNavigationHeaders(bookUrl);
+        }
+
+        let pageState = {
+            type: "pageNumber",
+            direction: "ascending",
+            lastPageNumber: maxPage
+        };
+        if (canResumeIncremental) {
+            this.setTocIncrementalHandled(bookUrl, pageState);
+        } else if (this.tocIndexContext?.enabled) {
+            this.recordTocIndexState(bookUrl, pageState);
         }
         return chapters;
     }
@@ -641,18 +723,17 @@ class XsNetworkParser extends Parser {
         if (dom == null) {
             return false;
         }
-        if (this.findContent(dom) != null) {
+        if ((this.findContent(dom) != null) || this.hasBookPageContent(dom)) {
             return false;
         }
         if (dom.querySelector("#challenge-form, #cf-challenge-running, .cf-browser-verification, script[src*='/cdn-cgi/challenge-platform/'], #anubis_version, .cf-turnstile, .g-recaptcha, .h-captcha, .geetest_holder") != null) {
             return true;
         }
-        if ((dom.querySelector(".bookDetail") == null)
-            && (dom.querySelector("img[src*='captcha'], input[name*='captcha'], input[placeholder*='验证码']") != null)) {
+        if (dom.querySelector("img[src*='captcha'], input[name*='captcha'], input[placeholder*='验证码']") != null) {
             return true;
-            }
-            let text = dom.documentElement?.textContent || "";
-        return /_cf_chl_opt|Just a moment\.\.\.|人机验证|安全验证|请完成验证|滑动验证/i.test(text);
+        }
+        let text = dom.documentElement?.textContent || "";
+        return /_cf_chl_opt|Just a moment\.\.\.|Verify Yourself|Human Verification|Checking your browser|人机验证|安全验证|请完成验证|滑动验证/i.test(text);
     }
 
     isNoContentToError403AndContentNull() {
@@ -670,15 +751,21 @@ class XsNetworkParser extends Parser {
         if (this.isTocApiUrl(responseUrl)) {
             let parsed = this.tryParseTocJson(response);
             return (parsed == null)
-            || (parsed.code == null)
-            || (Number(parsed.code) !== 0)
-            || !Array.isArray(parsed.data);
+                || (parsed.code == null)
+                || (Number(parsed.code) !== 0)
+                || !Array.isArray(parsed.data);
         }
         if (this.isHtmlContentType(response) && (response.responseXML != null)) {
             if (this.isChallengePage(response.responseXML)) {
                 return true;
             }
-            return this.findContent(response.responseXML) == null;
+            if (this.findContent(response.responseXML) != null) {
+                return false;
+            }
+            if (this.hasBookPageContent(response.responseXML) && (this.parseChapterPageUrl(responseUrl) == null)) {
+                return false;
+            }
+            return true;
         }
         return false;
     }
