@@ -13,6 +13,7 @@ class XsNetworkParser extends Parser {
     constructor() {
         super();
         this.minimumThrottle = 3000;
+        this.tocPagination = "multi";
         this.tocOrder = "ascending";
         this.latestChapterListOrder = "descending";
     }
@@ -62,7 +63,7 @@ class XsNetworkParser extends Parser {
         let incremental = this.isIncrementalTocIndexing();
         let lastState = this.tocIndexContext?.lastPageState;
         let lastIndexedPage = lastState?.lastPageNumber;
-        let hasValidPageType = (lastState?.type == null) || (lastState.type === "pageNumber");
+        let hasValidPageType = lastState?.type === "pageNumber";
 
         if (pageNumbers.length <= 1) {
             let singlePage = pageNumbers[0] ?? 1;
@@ -89,8 +90,7 @@ class XsNetworkParser extends Parser {
         let canResumeIncremental = incremental
             && hasValidPageType
             && (typeof lastIndexedPage === "number")
-            && (lastIndexedPage >= 1)
-            && (lastIndexedPage <= maxPage);
+            && pageNumbers.includes(lastIndexedPage);
 
         let pagesToFetch = canResumeIncremental
             ? pageNumbers.filter(p => p >= lastIndexedPage)
@@ -733,7 +733,7 @@ class XsNetworkParser extends Parser {
             return true;
         }
         let text = dom.documentElement?.textContent || "";
-        return /_cf_chl_opt|Just a moment\.\.\.|Verify Yourself|Human Verification|Checking your browser|人机验证|安全验证|请完成验证|滑动验证/i.test(text);
+        return /_cf_chl_opt|Just a moment\.\.\.|Input verify code above|Verify Yourself|Human Verification|Checking your browser|人机验证|安全验证|请完成验证|滑动验证/i.test(text);
     }
 
     isNoContentToError403AndContentNull() {
@@ -793,13 +793,13 @@ class XsNetworkParser extends Parser {
                 response: {
                     url: responseUrl,
                     status: 403,
-                    retryDelay: [15, 10, 5]
+                    retryDelay: []
                 }
             };
         }
         let htmlText = checkedresponse?.responseXML?.documentElement?.textContent || "";
         let isSoft404 = /\b404\b|404\s*Not\s*Found/i.test(checkedresponse?.responseXML?.title || htmlText);
-        let status = isSoft404 ? 404 : 403;
+        let status = isSoft404 ? 404 : 503;
         return {
             url: url,
             wrapOptions: wrapOptions,
@@ -1074,14 +1074,9 @@ class XsNetworkErrorHandler extends FetchErrorHandler {
         }
 
         let retry = this.getRetryBehaviour(response);
-        if (wrapOptions.retry === undefined) {
+        if ((wrapOptions.retry === undefined)
+            || (((response.status === 403) || this.isCaptchaUrl(responseUrl)) && (wrapOptions.retry.HTTP !== 403))) {
             wrapOptions.retry = retry;
-            return this.retryFetchWithState(url, wrapOptions, wrapOptions.retry);
-        }
-
-        if (((response.status === 403) || this.isCaptchaUrl(responseUrl)) && (wrapOptions.retry.HTTP !== 403)) {
-            wrapOptions.retry = retry;
-            return this.retryFetchWithState(url, wrapOptions, wrapOptions.retry);
         }
 
         if (0 < wrapOptions.retry.retryDelay.length) {
@@ -1095,10 +1090,15 @@ class XsNetworkErrorHandler extends FetchErrorHandler {
         if (response.status === 429) {
             FetchErrorHandler.show429Error(response);
         }
-        let delays = (Array.isArray(response.retryDelay) && (response.retryDelay.length > 0))
-            ? [...response.retryDelay]
-            : [15, 10, 5];
         let isCaptcha = (response.status === 403) || this.isCaptchaUrl(response?.url);
+        let delays;
+        if (Array.isArray(response.retryDelay)) {
+            delays = [...response.retryDelay];
+        } else if (isCaptcha) {
+            delays = [];
+        } else {
+            delays = [15, 10, 5];
+        }
         return {
             retryDelay: delays,
             promptUser: true,

@@ -42,11 +42,36 @@ class Library { // eslint-disable-line no-unused-vars
         });
     }
 
+    static LibRemoveFromStorage(keys) {
+        return new Promise((resolve, reject) => {
+            chrome.storage.local.remove(keys, function() {
+                if (chrome.runtime?.lastError) {
+                    reject(new Error(chrome.runtime.lastError.message));
+                } else {
+                    resolve();
+                }
+            });
+        });
+    }
+
+    static async LibClearTocIndex(libId) {
+        if (libId == null) {
+            return;
+        }
+        await Library.LibRemoveFromStorage([
+            "LibIndex" + libId,
+            "LibIndexURL" + libId,
+            "LibIndexState" + libId,
+            "LibIndexTime" + libId
+        ]);
+    }
+
     static async LibGetTocIndex(libId) {
         if (libId == null) {
             return null;
         }
         let keys = [
+            "LibStoryURL" + libId,
             "LibIndex" + libId,
             "LibIndexURL" + libId,
             "LibIndexState" + libId,
@@ -54,12 +79,13 @@ class Library { // eslint-disable-line no-unused-vars
         ];
         let items = await Library.LibGetFromStorageArray(keys);
         let rawChapters = items["LibIndex" + libId];
-        let chapters = null;
+        let chapters = [];
         if (!util.isNullOrEmpty(rawChapters)) {
             try {
-                chapters = JSON.parse(rawChapters);
+                let parsed = JSON.parse(rawChapters);
+                chapters = Parser.expandChaptersFromIndex(parsed);
             } catch {
-                chapters = null;
+                chapters = [];
             }
         }
         let rawState = items["LibIndexState" + libId];
@@ -79,27 +105,43 @@ class Library { // eslint-disable-line no-unused-vars
                 indexTime = parsedTime;
             }
         }
+        let storedIndexUrl = items["LibIndexURL" + libId];
+        let storyUrl = items["LibStoryURL" + libId] || null;
         return {
-            chapters: Array.isArray(chapters) ? chapters : [],
-            lastTocUrl: items["LibIndexURL" + libId] || null,
+            chapters: chapters,
+            lastTocUrl: !util.isNullOrEmpty(storedIndexUrl) ? storedIndexUrl : storyUrl,
             lastPageState: lastPageState,
             indexTime: indexTime
         };
     }
 
-    static async LibSaveTocIndex(libId, snapshot) {
+    static async LibSaveTocIndex(libId, snapshot, storyUrl = null) {
         if ((libId == null) || (snapshot == null)) {
             return;
         }
+        let resolvedStoryUrl = (storyUrl != null)
+            ? storyUrl
+            : await Library.LibGetFromStorage("LibStoryURL" + libId);
+        let compactedIndex = Parser.compactChaptersForStorage(
+            snapshot.chapters || [],
+            snapshot.urlStructure || null
+        );
         let toStore = {
-            ["LibIndex" + libId]: JSON.stringify(snapshot.chapters || []),
-            ["LibIndexURL" + libId]: snapshot.lastTocUrl || "",
+            ["LibIndex" + libId]: JSON.stringify(compactedIndex),
             ["LibIndexState" + libId]: JSON.stringify(snapshot.lastPageState ?? null)
         };
+        let lastTocUrl = snapshot.lastTocUrl || "";
+        let sameAsStoryUrl = (lastTocUrl === "") || (lastTocUrl === resolvedStoryUrl);
+        if (!sameAsStoryUrl) {
+            toStore["LibIndexURL" + libId] = lastTocUrl;
+        }
         if ((snapshot.mode === "full") && (snapshot.indexTime != null)) {
             toStore["LibIndexTime" + libId] = String(snapshot.indexTime);
         }
         await Library.LibSetToStorage(toStore);
+        if (sameAsStoryUrl) {
+            await Library.LibRemoveFromStorage(["LibIndexURL" + libId]);
+        }
     }
 
     async LibAddToLibrary(AddEpub, fileName, startingUrlInput, overwriteExisting, backgroundDownload) {
@@ -115,8 +157,9 @@ class Library { // eslint-disable-line no-unused-vars
                 continue;
             }
         }
-        let tocSnapshot = Library.isTocUrlIndexingEnabled()
-            ? (main.getCurrentParser()?.state?.tocIndexSnapshot ?? null)
+        let currentParser = main.getCurrentParser();
+        let tocSnapshot = (Library.isTocUrlIndexingEnabled() && !currentParser?.isSinglePageToc?.())
+            ? (currentParser?.state?.tocIndexSnapshot ?? null)
             : null;
         if (LibidURL == -1) {
             await Library.LibHandleUpdate(-1, AddEpub, document.getElementById("startingUrlInput").value, fileName.replace(".epub", ""), LibidURL, 0, tocSnapshot);
@@ -129,8 +172,10 @@ class Library { // eslint-disable-line no-unused-vars
 
         let PreviousEpubBase64 = await Library.LibGetFromStorage("LibEpub" + LibidURL);
         let MergedEpub = await Library.LibMergeEpub(PreviousEpubBase64, AddEpub, LibidURL);
-        if (tocSnapshot != null) {
-            await Library.LibSaveTocIndex(LibidURL, tocSnapshot);
+        if (currentParser?.isSinglePageToc?.()) {
+            await Library.LibClearTocIndex(LibidURL);
+        } else if (tocSnapshot != null) {
+            await Library.LibSaveTocIndex(LibidURL, tocSnapshot, startingUrlInput);
         }
         if (document.getElementById("LibDownloadEpubAfterUpdateCheckbox").checked) {
             chrome.storage.local.set({
@@ -1860,9 +1905,16 @@ class Library { // eslint-disable-line no-unused-vars
         let tocSnapshot = LibFileReader.LibTocIndexSnapshot;
         LibFileReader.LibTocIndexSnapshot = null;
         if (tocSnapshot != null) {
-            storageItems["LibIndex" + LibFileReader.LibStorageValueId] = JSON.stringify(tocSnapshot.chapters || []);
-            storageItems["LibIndexURL" + LibFileReader.LibStorageValueId] = tocSnapshot.lastTocUrl || "";
+            let compactedIndex = Parser.compactChaptersForStorage(
+                tocSnapshot.chapters || [],
+                tocSnapshot.urlStructure || null
+            );
+            storageItems["LibIndex" + LibFileReader.LibStorageValueId] = JSON.stringify(compactedIndex);
             storageItems["LibIndexState" + LibFileReader.LibStorageValueId] = JSON.stringify(tocSnapshot.lastPageState ?? null);
+            let lastTocUrl = tocSnapshot.lastTocUrl || "";
+            if ((lastTocUrl !== "") && (lastTocUrl !== LibFileReader.LibStorageValueURL)) {
+                storageItems["LibIndexURL" + LibFileReader.LibStorageValueId] = lastTocUrl;
+            }
             if ((tocSnapshot.mode === "full") && (tocSnapshot.indexTime != null)) {
                 storageItems["LibIndexTime" + LibFileReader.LibStorageValueId] = String(tocSnapshot.indexTime);
             }
@@ -2271,15 +2323,19 @@ class Library { // eslint-disable-line no-unused-vars
         for (let i = 0; i < CurrentLibKeys.length; i++) {
             ProgressBar.setValue(i);
             let libId = CurrentLibKeys[i];
+            let libStoryUrl = await Library.LibGetFromStorage("LibStoryURL" + libId);
             zipWriter.add("Library/" + i + "/LibCover", new zip.TextReader(await Library.LibGetFromStorage("LibCover" + libId)));
             zipWriter.add("Library/" + i + "/LibEpub", new zip.TextReader(await Library.LibGetFromStorage("LibEpub" + libId)));
             zipWriter.add("Library/" + i + "/LibFilename", new zip.TextReader(await Library.LibGetFromStorage("LibFilename" + libId)));
-            zipWriter.add("Library/" + i + "/LibStoryURL", new zip.TextReader(await Library.LibGetFromStorage("LibStoryURL" + libId)));
+            zipWriter.add("Library/" + i + "/LibStoryURL", new zip.TextReader(libStoryUrl));
             zipWriter.add("Library/" + i + "/LibNewChapterCount", new zip.TextReader(await Library.LibGetFromStorage("LibNewChapterCount" + libId) ?? "0"));
             let indexKeys = ["LibIndex", "LibIndexURL", "LibIndexState", "LibIndexTime"];
             for (let keyName of indexKeys) {
                 let value = await Library.LibGetFromStorage(keyName + libId);
-                if (value != null) {
+                if ((value != null) && (value !== "")) {
+                    if ((keyName === "LibIndexURL") && (value === libStoryUrl)) {
+                        continue;
+                    }
                     zipWriter.add("Library/" + i + "/" + keyName, new zip.TextReader(String(value)));
                 }
             }
@@ -2331,11 +2387,12 @@ class Library { // eslint-disable-line no-unused-vars
         ProgressBar.setMax(LibCountEntries);
         for (let i = 0; i < LibCountEntries; i++) {
             ProgressBar.setValue(i);
+            let storyUrl = await (await entries.filter((a) => a.filename == "Library/" + i + "/LibStoryURL")[0]).getData(new zip.TextWriter());
             let importData = {
                 ["LibCover" + HighestLibEpub]: await (await entries.filter((a) => a.filename == "Library/" + i + "/LibCover")[0]).getData(new zip.TextWriter()),
                 ["LibEpub" + HighestLibEpub]: await (await entries.filter((a) => a.filename == "Library/" + i + "/LibEpub")[0]).getData(new zip.TextWriter()),
                 ["LibFilename" + HighestLibEpub]: await (await entries.filter((a) => a.filename == "Library/" + i + "/LibFilename")[0]).getData(new zip.TextWriter()),
-                ["LibStoryURL" + HighestLibEpub]: await (await entries.filter((a) => a.filename == "Library/" + i + "/LibStoryURL")[0]).getData(new zip.TextWriter()),
+                ["LibStoryURL" + HighestLibEpub]: storyUrl,
                 ["LibNewChapterCount" + HighestLibEpub]: await (await entries.filter((a) => a.filename == "Library/" + i + "/LibNewChapterCount")[0])?.getData(new zip.TextWriter()) ?? "0"
             };
             let optionalKeys = ["LibIndex", "LibIndexURL", "LibIndexState", "LibIndexTime"];
@@ -2344,6 +2401,19 @@ class Library { // eslint-disable-line no-unused-vars
                 if (entry != null) {
                     let value = await entry.getData(new zip.TextWriter());
                     if ((value != null) && (value !== "")) {
+                        if ((keyName === "LibIndexURL") && (value === storyUrl)) {
+                            continue;
+                        }
+                        if (keyName === "LibIndex") {
+                            try {
+                                let parsed = JSON.parse(value);
+                                if (Array.isArray(parsed)) {
+                                    value = JSON.stringify(Parser.compactChaptersForStorage(parsed));
+                                }
+                            } catch {
+                                // Keep raw value if parsing fails
+                            }
+                        }
                         importData[keyName + HighestLibEpub] = value;
                     }
                 }

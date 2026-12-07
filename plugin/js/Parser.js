@@ -59,6 +59,7 @@ class Parser {
         this.state = new ParserState();
         this.imageCollector = imageCollector || new ImageCollector();
         this.userPreferences = null;
+        this.tocPagination = "multi";
         this.tocOrder = "ascending";
         this.latestChapterListOrder = "ascending";
         this.tocIndexContext = null;
@@ -566,6 +567,14 @@ class Parser {
         // do nothing, derived class overrides as required
     }
 
+    isSinglePageToc() {
+        return this.tocPagination === "single";
+    }
+
+    getTocIndexUrlStructure() {
+        return null;
+    }
+
     hasDualToc() {
         return (typeof this.getLatestChapterUrls === "function")
             && (typeof this.getChapterUrls === "function");
@@ -636,6 +645,213 @@ class Parser {
                 }
                 return entry;
             });
+    }
+
+    static getUrlStructureTemplate(customStructure) {
+        if (util.isNullOrEmpty(customStructure)) {
+            return null;
+        }
+        let trimmed = customStructure.trim();
+        return trimmed.includes("{id}") ? trimmed : (trimmed + "{id}");
+    }
+
+    static computeTocUrlStructure(chapters) {
+        if (!Array.isArray(chapters) || (chapters.length === 0)) {
+            return null;
+        }
+        let parsedEntries = [];
+        let originCounts = new Map();
+        for (let ch of chapters) {
+            if ((ch == null) || !util.isUrl(ch.sourceUrl)) {
+                continue;
+            }
+            try {
+                let parsed = new URL(ch.sourceUrl);
+                parsedEntries.push({ url: ch.sourceUrl, parsed: parsed });
+                originCounts.set(parsed.origin, (originCounts.get(parsed.origin) || 0) + 1);
+            } catch {
+                // Ignore invalid URL
+            }
+        }
+        if (parsedEntries.length === 0) {
+            return null;
+        }
+
+        let targetOrigin = parsedEntries[0].parsed.origin;
+        let maxCount = 0;
+        for (let [origin, count] of originCounts.entries()) {
+            if (count > maxCount) {
+                maxCount = count;
+                targetOrigin = origin;
+            }
+        }
+
+        let matching = parsedEntries.filter(item => item.parsed.origin === targetOrigin);
+        if (matching.length === 1) {
+            let item = matching[0];
+            let p = item.parsed;
+            if (p.search && p.search.includes("=")) {
+                let searchStart = item.url.indexOf("?");
+                let eqIdx = item.url.lastIndexOf("=");
+                if ((eqIdx > searchStart) && (eqIdx < item.url.length - 1)) {
+                    return item.url.slice(0, eqIdx + 1) + "{id}";
+                }
+            }
+            let cleanPath = ((p.pathname.length > 1) && p.pathname.endsWith("/"))
+                ? p.pathname.slice(0, -1)
+                : p.pathname;
+            let slashIdx = cleanPath.lastIndexOf("/");
+            let prefix = p.origin + cleanPath.slice(0, slashIdx + 1);
+            return prefix + "{id}";
+        }
+
+        let urls = matching.map(item => item.url);
+        let lcp = urls[0];
+        for (let i = 1; i < urls.length; i++) {
+            let cur = urls[i];
+            let maxLen = Math.min(lcp.length, cur.length);
+            let j = 0;
+            while ((j < maxLen) && (lcp.charCodeAt(j) === cur.charCodeAt(j))) {
+                j++;
+            }
+            lcp = lcp.slice(0, j);
+            if (lcp.length <= targetOrigin.length) {
+                break;
+            }
+        }
+
+        if (lcp.length <= targetOrigin.length) {
+            return targetOrigin + "/{id}";
+        }
+
+        let queryIdx = lcp.indexOf("?");
+        let boundaryIdx = -1;
+        if (queryIdx >= targetOrigin.length) {
+            for (let sep of ["=", "&", "?", "/"]) {
+                boundaryIdx = Math.max(boundaryIdx, lcp.lastIndexOf(sep));
+            }
+        } else {
+            boundaryIdx = lcp.lastIndexOf("/");
+        }
+
+        if (boundaryIdx < targetOrigin.length) {
+            return targetOrigin + "/{id}";
+        }
+
+        let prefix = lcp.slice(0, boundaryIdx + 1);
+        while (urls.some(u => u.length <= prefix.length) && (boundaryIdx > targetOrigin.length)) {
+            let prevBoundary = lcp.lastIndexOf("/", boundaryIdx - 1);
+            if (prevBoundary < targetOrigin.length) {
+                break;
+            }
+            boundaryIdx = prevBoundary;
+            prefix = lcp.slice(0, boundaryIdx + 1);
+        }
+
+        return prefix + "{id}";
+    }
+
+    static compactChaptersForStorage(chapters, customUrlStructure = null) {
+        if (!Array.isArray(chapters)) {
+            return { urlStructure: null, chapters: [] };
+        }
+        let cleanList = Parser.serializeChaptersForIndex(chapters);
+        let urlStructure = Parser.getUrlStructureTemplate(customUrlStructure)
+            || Parser.computeTocUrlStructure(cleanList);
+
+        let prefix = "";
+        let suffix = "";
+        let hasTemplate = false;
+        if (urlStructure != null) {
+            let placeholderIdx = urlStructure.indexOf("{id}");
+            if (placeholderIdx !== -1) {
+                prefix = urlStructure.slice(0, placeholderIdx);
+                suffix = urlStructure.slice(placeholderIdx + 4);
+                hasTemplate = prefix.length > 0;
+            }
+        }
+
+        let compacted = cleanList.map(ch => {
+            let id = ch.sourceUrl;
+            if (hasTemplate
+                && ch.sourceUrl.startsWith(prefix)
+                && ((suffix === "") || ch.sourceUrl.endsWith(suffix))
+                && (ch.sourceUrl.length > (prefix.length + suffix.length))) {
+                let candidateId = ch.sourceUrl.slice(prefix.length, ch.sourceUrl.length - suffix.length);
+                if (!/^https?:\/\//i.test(candidateId)) {
+                    id = candidateId;
+                }
+            }
+            let entry = {
+                id: id,
+                title: ch.title ?? ""
+            };
+            if (ch.newArc != null) {
+                entry.newArc = ch.newArc;
+            }
+            if (ch.isIncludeable === false) {
+                entry.isIncludeable = false;
+            }
+            return entry;
+        });
+
+        return {
+            urlStructure: hasTemplate ? urlStructure : null,
+            chapters: compacted
+        };
+    }
+
+    static expandChaptersFromIndex(rawIndex) {
+        if (Array.isArray(rawIndex)) {
+            return rawIndex
+                .filter(ch => (ch != null) && !util.isNullOrEmpty(ch.sourceUrl))
+                .map(ch => Parser.cloneIndexedChapter(ch));
+        }
+        if ((rawIndex == null) || !Array.isArray(rawIndex.chapters)) {
+            return [];
+        }
+        let urlStructure = rawIndex.urlStructure || rawIndex.urlBase || null;
+        let prefix = "";
+        let suffix = "";
+        let hasTemplate = false;
+        if (!util.isNullOrEmpty(urlStructure)) {
+            let placeholderIdx = urlStructure.indexOf("{id}");
+            if (placeholderIdx !== -1) {
+                prefix = urlStructure.slice(0, placeholderIdx);
+                suffix = urlStructure.slice(placeholderIdx + 4);
+            } else {
+                prefix = urlStructure;
+            }
+            hasTemplate = prefix.length > 0;
+        }
+
+        let result = [];
+        for (let entry of rawIndex.chapters) {
+            if (entry == null) {
+                continue;
+            }
+            let sourceUrl = null;
+            if (!util.isNullOrEmpty(entry.sourceUrl)) {
+                sourceUrl = entry.sourceUrl;
+            } else if (!util.isNullOrEmpty(entry.id)) {
+                sourceUrl = (!hasTemplate || /^https?:\/\//i.test(entry.id))
+                    ? entry.id
+                    : (prefix + entry.id + suffix);
+            }
+            if (util.isNullOrEmpty(sourceUrl)) {
+                continue;
+            }
+            let item = {
+                sourceUrl: sourceUrl,
+                title: entry.title ?? "",
+                newArc: entry.newArc ?? null
+            };
+            if (entry.isIncludeable === false) {
+                item.isIncludeable = false;
+            }
+            result.push(item);
+        }
+        return result;
     }
 
     static cloneIndexedChapter(chapter) {
@@ -784,11 +1000,15 @@ class Parser {
         this.userPreferences.setReadingListCheckbox(url);
 
         let isLibraryLoad = Boolean(libraryContext?.isLibraryAction && (libraryContext?.libId != null));
-        let tocIndexingEnabled = Boolean(this.userPreferences?.tocUrlIndexing?.value);
+        let singlePageToc = this.isSinglePageToc();
+        let tocIndexingEnabled = Boolean(this.userPreferences?.tocUrlIndexing?.value) && !singlePageToc;
         let existingIndex = null;
 
         try {
             let sourceChaptersPromise = this.userPreferences.readingList.prefetchSourceChapters(url);
+            if (isLibraryLoad && singlePageToc && (typeof Library !== "undefined")) {
+                await Library.LibClearTocIndex(libraryContext.libId);
+            }
             if (isLibraryLoad && tocIndexingEnabled && (typeof Library !== "undefined")) {
                 existingIndex = await Library.LibGetTocIndex(libraryContext.libId);
             }
@@ -857,23 +1077,27 @@ class Parser {
             chapters = this.cleanWebPageUrls(chapters);
             chapters?.forEach(chapter => chapter.title = chapter.title?.trim());
 
-            let snapshot = {
-                mode: this.tocIndexContext.mode,
-                chapters: Parser.serializeChaptersForIndex(chapters),
-                lastTocUrl: this.tocIndexContext.resultLastTocUrl
-                    || this.tocIndexContext.lastTocUrl
-                    || url,
-                lastPageState: this.tocIndexContext.resultLastPageState
-                    || this.tocIndexContext.lastPageState
-                    || null,
-                indexTime: (this.tocIndexContext.mode === "full")
-                    ? Date.now()
-                    : (existingIndex?.indexTime ?? null)
-            };
-            this.state.tocIndexSnapshot = snapshot;
+            if (tocIndexingEnabled) {
+                let snapshot = {
+                    mode: this.tocIndexContext.mode,
+                    chapters: Parser.serializeChaptersForIndex(chapters),
+                    urlStructure: this.getTocIndexUrlStructure(chapters, url)
+                        || Parser.computeTocUrlStructure(chapters),
+                    lastTocUrl: this.tocIndexContext.resultLastTocUrl
+                        || this.tocIndexContext.lastTocUrl
+                        || url,
+                    lastPageState: this.tocIndexContext.resultLastPageState
+                        || this.tocIndexContext.lastPageState
+                        || null,
+                    indexTime: (this.tocIndexContext.mode === "full")
+                        ? Date.now()
+                        : (existingIndex?.indexTime ?? null)
+                };
+                this.state.tocIndexSnapshot = snapshot;
 
-            if (isLibraryLoad && tocIndexingEnabled && (typeof Library !== "undefined")) {
-                await Library.LibSaveTocIndex(libraryContext.libId, snapshot);
+                if (isLibraryLoad && (typeof Library !== "undefined")) {
+                    await Library.LibSaveTocIndex(libraryContext.libId, snapshot, url);
+                }
             }
 
             await this.userPreferences.readingList.deselectOldChapters(url, chapters, sourceChaptersPromise);
