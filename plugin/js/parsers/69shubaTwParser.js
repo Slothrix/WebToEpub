@@ -7,22 +7,141 @@ class _69shubaTwParser extends Parser {
     constructor() {
         super();
         this.minimumThrottle = 3000;
+        this.tocPagination = "multi";
+        this.tocOrder = "ascending";
+        this.latestChapterListOrder = "descending";
+    }
+
+    getTocIndexUrlStructure(chapters, storyUrl) {
+        let baseOrigin = "https://69shuba.tw";
+        try {
+            let sampleUrl = chapters?.[0]?.sourceUrl || storyUrl;
+            if (sampleUrl) {
+                baseOrigin = new URL(sampleUrl).origin;
+            }
+        } catch {
+            // fallback to default origin
+        }
+        return baseOrigin + "/read/{id}";
+    }
+
+    async getLatestChapterUrls(dom) {
+        let latestContainer = dom.querySelector(".lb_mulu ul.last9");
+        if (!latestContainer || (!dom.querySelector(".bookinfo") && !latestContainer.querySelector("li.more"))) {
+            return null;
+        }
+        let links = [...latestContainer.querySelectorAll("li:not(.title):not(.more) a")];
+        if (links.length === 0) {
+            return null;
+        }
+        return links.map(a => util.hyperLinkToChapter(a));
+    }
+
+    async tryFetchIncrementalToc(dom, isBookPage, bookUrl, chapterUrlsUI) {
+        let state = this.tocIndexContext?.lastPageState;
+        let lastTocUrl = this.tocIndexContext?.lastTocUrl;
+        if (state?.type !== "pageNumber" || state?.direction !== "ascending") {
+            return null;
+        }
+        let savedPage = parseInt(state.lastPageNumber, 10);
+        if (!Number.isInteger(savedPage) || savedPage < 1 || util.isNullOrEmpty(lastTocUrl)) {
+            return null;
+        }
+
+        let startDom = dom;
+        let usingInitialDom = false;
+        if (!isBookPage) {
+            let domOptions = [...dom.querySelectorAll("#indexselect-top option")];
+            let domSelected = domOptions.findIndex(o => o.hasAttribute("selected"));
+            let domPage = domSelected >= 0 ? domSelected + 1 : 1;
+            if (domPage === savedPage) {
+                usingInitialDom = true;
+            }
+        }
+
+        if (!usingInitialDom) {
+            await this.setRequestHeaders(isBookPage ? bookUrl : this.tocURL);
+            try {
+                startDom = (await HttpClient.wrapFetch(lastTocUrl)).responseXML;
+            } catch (err) {
+                if (savedPage > 1 && /\b404\b/.test(err?.message || "")) {
+                    return null;
+                }
+                throw err;
+            }
+        }
+
+        await this.setRequestHeaders(this.tocURL);
+
+        let options = [...startDom.querySelectorAll("#indexselect-top option")];
+        let totalPages = options.length || 1;
+        let selectedIndex = options.findIndex(o => o.hasAttribute("selected"));
+        let actualPage = selectedIndex >= 0 ? selectedIndex + 1 : 1;
+        let startDecoded = this.decodeTocPage(startDom);
+
+        if (totalPages < savedPage || actualPage !== savedPage || (savedPage > 1 && startDecoded.chapters.length === 0)) {
+            return null;
+        }
+
+        let baseUrl = startDom.baseURI || "https://69shuba.tw/";
+        let chapters = [...startDecoded.chapters];
+        if (chapters.length > 0) {
+            chapterUrlsUI?.showTocProgress(chapters);
+        }
+
+        let finalTocUrl = lastTocUrl;
+        for (let page = savedPage + 1; page <= totalPages; page++) {
+            if (!startDecoded.pagePrefix && !startDecoded.pageSuffix) {
+                return null;
+            }
+            let pagePath = startDecoded.pagePrefix + String(page) + startDecoded.pageSuffix;
+            let pageUrl = new URL(pagePath, baseUrl).href;
+            finalTocUrl = pageUrl;
+            await this.waitBetweenRequests();
+            let pageDom = (await HttpClient.wrapFetch(pageUrl)).responseXML;
+            let pageChapters = this.decodeTocPage(pageDom).chapters;
+            if (pageChapters.length > 0) {
+                chapterUrlsUI?.showTocProgress(pageChapters);
+                chapters.push(...pageChapters);
+            }
+        }
+
+        this.setTocIncrementalHandled(
+            finalTocUrl,
+            {
+                type: "pageNumber",
+                direction: "ascending",
+                lastPageNumber: totalPages
+            }
+        );
+        return chapters;
     }
 
     async getChapterUrls(dom, chapterUrlsUI) {
         let bookUrl = dom.baseURI || "https://69shuba.tw/";
         let tocDom = dom;
         let tocLink = dom.querySelector(".book-op a[href*='/indexlist/']")
-        || dom.querySelector(".book-op > tbody tr td:nth-child(2) a");
+            || dom.querySelector(".book-op > tbody tr td:nth-child(2) a");
+        let isBookPage = Boolean(tocLink);
 
-        if (tocLink) {
+        if (isBookPage) {
             this.tocURL = tocLink.href;
-            await this.setRequestHeaders(bookUrl);
-            tocDom = (await HttpClient.wrapFetch(tocLink.href)).responseXML;
         } else if (dom.querySelector("ul.last9 span.ch-item, #indexselect-top")) {
             this.tocURL = bookUrl;
         } else {
             throw new Error("Unable to locate 69shuba.tw table of contents.");
+        }
+
+        if (this.isIncrementalTocIndexing()) {
+            let incrementalResult = await this.tryFetchIncrementalToc(dom, isBookPage, bookUrl, chapterUrlsUI);
+            if (incrementalResult !== null) {
+                return incrementalResult;
+            }
+        }
+
+        if (isBookPage) {
+            await this.setRequestHeaders(bookUrl);
+            tocDom = (await HttpClient.wrapFetch(this.tocURL)).responseXML;
         }
 
         await this.setRequestHeaders(this.tocURL);
@@ -35,11 +154,20 @@ class _69shubaTwParser extends Parser {
         let baseUrl = tocDom.baseURI || "https://69shuba.tw/";
 
         let chapters = [];
+        let finalTocUrl = tocDom.baseURI || this.tocURL;
         for (let page = 1; page <= totalPages; page++) {
             let pageChapters;
             if (page === currentPage) {
                 pageChapters = firstDecoded.chapters;
+                if (page === 1 && firstDecoded.page1Path) {
+                    finalTocUrl = new URL(firstDecoded.page1Path, baseUrl).href;
+                } else {
+                    finalTocUrl = tocDom.baseURI || this.tocURL;
+                }
             } else {
+                if (page > 1 && !firstDecoded.pagePrefix && !firstDecoded.pageSuffix) {
+                    continue;
+                }
                 let pagePath = page === 1
                     ? firstDecoded.page1Path
                     : (firstDecoded.pagePrefix + String(page) + firstDecoded.pageSuffix);
@@ -47,6 +175,7 @@ class _69shubaTwParser extends Parser {
                     continue;
                 }
                 let pageUrl = new URL(pagePath, baseUrl).href;
+                finalTocUrl = pageUrl;
                 await this.waitBetweenRequests();
                 let pageDom = (await HttpClient.wrapFetch(pageUrl)).responseXML;
                 pageChapters = this.decodeTocPage(pageDom).chapters;
@@ -55,6 +184,17 @@ class _69shubaTwParser extends Parser {
                 chapterUrlsUI?.showTocProgress(pageChapters);
                 chapters.push(...pageChapters);
             }
+        }
+
+        if (this.tocIndexContext?.enabled) {
+            this.recordTocIndexState(
+                finalTocUrl,
+                {
+                    type: "pageNumber",
+                    direction: "ascending",
+                    lastPageNumber: totalPages
+                }
+            );
         }
 
         return chapters;

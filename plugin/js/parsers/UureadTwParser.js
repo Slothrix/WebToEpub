@@ -7,6 +7,9 @@ class UureadTwParser extends Parser {
     constructor() {
         super();
         this.minimumThrottle = 3000;
+        this.tocPagination = "single";
+        this.tocOrder = "ascending";
+        this.latestChapterListOrder = "descending";
     }
 
     async getChapterUrls(dom) {
@@ -28,6 +31,34 @@ class UureadTwParser extends Parser {
         }
 
         return chapters;
+    }
+
+    async getLatestChapterUrls(dom) {
+        let latestSection = [...dom.querySelectorAll(".newzjlist")].find(sec => {
+            let heading = sec.querySelector(".newmt_tit")?.textContent || "";
+            return heading.includes("最新") || sec.querySelector("a[name='bottom']") != null;
+        });
+        let latestList = latestSection?.querySelector("ul.dirlist");
+        if (!latestList) {
+            return null;
+        }
+
+        let baseUrl = dom.baseURI || "https://www.uuread.tw/";
+        let chapters = [...latestList.querySelectorAll("li a")]
+            .map(a => {
+                let href = a.getAttribute("href");
+                if (!href || href.startsWith("javascript:") || href.startsWith("#")) {
+                    return null;
+                }
+                return {
+                    sourceUrl: new URL(href, baseUrl).href,
+                    title: this.cleanChapterTitle(a.textContent || a.getAttribute("title")),
+                    newArc: null
+                };
+            })
+            .filter(Boolean);
+
+        return chapters.length > 0 ? chapters : null;
     }
 
     async waitBetweenRequests() {
@@ -85,7 +116,7 @@ class UureadTwParser extends Parser {
         let tocList = decoded.targetEl.matches("ul.dirlist")
             ? decoded.targetEl
             : (decoded.targetEl.querySelector("ul#newlist, ul.dirlist[id]")
-        || [...decoded.targetEl.querySelectorAll("ul.dirlist")].pop());
+                || [...decoded.targetEl.querySelectorAll("ul.dirlist")].pop());
         if (!tocList) {
             let dirLists = [...pageDom.querySelectorAll(".newzjlist ul.dirlist")];
             tocList = dirLists.find(ul => ul.id) || dirLists[dirLists.length - 1];
@@ -318,14 +349,14 @@ class UureadTwParser extends Parser {
 
     extractTitleImpl(dom) {
         return dom.querySelector(".info h2")
-    || dom.querySelector("meta[property='og:title']")?.getAttribute("content");
+            || dom.querySelector("meta[property='og:title']")?.getAttribute("content");
     }
 
     extractAuthor(dom) {
         let authorLabel = dom.querySelector(".info-xg a[href*='/author/']");
         return authorLabel?.textContent?.trim()
-    || dom.querySelector("meta[property='og:novel:author']")?.getAttribute("content")?.trim()
-    || super.extractAuthor(dom);
+            || dom.querySelector("meta[property='og:novel:author']")?.getAttribute("content")?.trim()
+            || super.extractAuthor(dom);
     }
 
     extractLanguage() {
@@ -342,8 +373,8 @@ class UureadTwParser extends Parser {
 
     extractDescription(dom) {
         return dom.querySelector("#bookintro")?.textContent?.trim()
-    || dom.querySelector("meta[property='og:description']")?.getAttribute("content")?.trim()
-    || "";
+            || dom.querySelector("meta[property='og:description']")?.getAttribute("content")?.trim()
+            || "";
     }
 
     findChapterTitle(dom) {
@@ -704,7 +735,7 @@ class UureadTwScriptEvaluator {
             if (/[0-9]/.test(ch) || (ch === "." && /[0-9]/.test(src[i + 1] || ""))) {
                 let rest = src.slice(i);
                 let numMatch = rest.match(/^0[xX][0-9a-fA-F]+/)
-                || rest.match(/^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/);
+                    || rest.match(/^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/);
                 let raw = numMatch[0];
                 let val = /^0[xX]/.test(raw) ? parseInt(raw, 16) : Number(raw);
                 tokens.push({ type: "number", value: val });
@@ -1636,14 +1667,15 @@ class UureadTwRuntime {
                 if (typeof fn !== "function") {
                     throw new TypeError("Attempted to call a non-function.");
                 }
+                let isTargetTypeAllowed = typeof target === "string"
+                    || Array.isArray(target)
+                    || ArrayBuffer.isView(target)
+                    || target instanceof TextDecoder;
                 let allowed = this.interpretedFns.has(fn)
-                                || this.allowedCallables.has(fn)
-                                || (methodName != null
-                                && this.allowedMethods.has(methodName)
-                                && (typeof target === "string"
-                                || Array.isArray(target)
-                                || ArrayBuffer.isView(target)
-                                || target instanceof TextDecoder));
+                    || this.allowedCallables.has(fn)
+                    || (methodName != null
+                        && this.allowedMethods.has(methodName)
+                        && isTargetTypeAllowed);
                 if (!allowed) {
                     throw new Error(`Call to '${methodName || "function"}' is not allowed.`);
                 }

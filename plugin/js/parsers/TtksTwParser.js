@@ -7,6 +7,9 @@ class TtksTwParser extends Parser {
     constructor() {
         super();
         this.minimumThrottle = 3000;
+        this.tocPagination = "single";
+        this.tocOrder = "ascending";
+        this.latestChapterListOrder = "descending";
     }
 
     async getChapterUrls(dom) {
@@ -14,16 +17,42 @@ class TtksTwParser extends Parser {
         this.tocURL = baseUrl;
 
         let tocHeader = [...dom.querySelectorAll("h3.chapters_title")]
-            .find(h => h.textContent.includes("全部章節"));
+            .find(h => h.textContent.trim().endsWith("全部章節"));
         let tocContainer = tocHeader?.nextElementSibling?.classList.contains("chapters_frame")
             ? tocHeader.nextElementSibling
             : [...dom.querySelectorAll("div.chapters_frame")].pop();
 
-        if (!tocContainer) {
-            return [];
+        return this.extractChaptersFromContainer(tocContainer, baseUrl);
+    }
+
+    async getLatestChapterUrls(dom) {
+        let baseUrl = util.isUrl(dom.baseURI) ? dom.baseURI : "https://ttks.tw/";
+        let latestHeader = [...dom.querySelectorAll("h3.chapters_title")]
+            .find(h => h.textContent.trim().endsWith("最新章節"));
+        let latestContainer = latestHeader?.nextElementSibling?.classList.contains("chapters_frame")
+            ? latestHeader.nextElementSibling
+            : null;
+
+        if (!latestContainer) {
+            let frames = [...dom.querySelectorAll("div.chapters_frame")];
+            if (frames.length >= 2) {
+                latestContainer = frames[0];
+            }
         }
 
-        let chapters = [...tocContainer.querySelectorAll(".chapter_cell a")]
+        if (!latestContainer) {
+            return null;
+        }
+
+        let chapters = this.extractChaptersFromContainer(latestContainer, baseUrl);
+        return chapters.length > 0 ? chapters : null;
+    }
+
+    extractChaptersFromContainer(container, baseUrl) {
+        if (!container) {
+            return [];
+        }
+        return [...container.querySelectorAll(".chapter_cell a")]
             .map(a => {
                 let href = a.getAttribute("href");
                 if (!href || href.startsWith("javascript:")) {
@@ -36,8 +65,6 @@ class TtksTwParser extends Parser {
                 };
             })
             .filter(Boolean);
-
-        return chapters;
     }
 
     cleanChapterTitle(title) {
@@ -107,9 +134,11 @@ class TtksTwParser extends Parser {
     }
 
     extractTitleImpl(dom) {
-        let title = dom.querySelector(".novel_info h1")?.textContent
-            ?? dom.querySelector("meta[name='og:novel:book_name'], meta[property='og:novel:book_name']")
+        let title = dom.querySelector(".novel_info h1")?.textContent;
+        if (title == null) {
+            title = dom.querySelector("meta[name='og:novel:book_name'], meta[property='og:novel:book_name']")
                 ?.getAttribute("content");
+        }
         return title != null ? this.cleanChapterTitle(title) : null;
     }
 
@@ -355,19 +384,23 @@ class TtksTwParser extends Parser {
             node = walker.nextNode();
         }
 
+        const isBorderWatermark = (left, mid, right) => {
+            if (!borderRequired.test(left) || !borderRequired.test(right)) {
+                return false;
+            }
+            if (/[.．]/.test(mid) && !/[\u4e00-\u9fff]{3,}/.test(mid)) {
+                return true;
+            }
+            return this.isObfuscatedSiteDomain(mid);
+        };
+
         for (let textNode of textNodes) {
             let text = textNode.nodeValue;
-            text = this.replaceWatermark(text, symEmojiPattern, (_m, _sym, ws1, mid, ws2) => isJunkPayload(ws1, mid, ws2));
-            text = this.replaceWatermark(text, enclosedEmojiPairPattern, (_m, ws1, mid, ws2) => isJunkPayload(ws1, mid, ws2));
+            text = this.replaceWatermark(text, symEmojiPattern, args => isJunkPayload(args[2], args[3], args[4]));
+            text = this.replaceWatermark(text, enclosedEmojiPairPattern, args => isJunkPayload(args[1], args[2], args[3]));
             text = this.replaceWatermark(text, emptyEmojiPairPattern);
-            text = this.replaceWatermark(text, singleEmojiDomainPattern, (_m, mid) => this.isObfuscatedSiteDomain(mid));
-            text = this.replaceWatermark(
-                text,
-                borderPattern,
-                (_m, left, mid, right) => borderRequired.test(left)
-                    && borderRequired.test(right)
-                    && ((/[.．]/.test(mid) && !/[\u4e00-\u9fff]{3,}/.test(mid)) || this.isObfuscatedSiteDomain(mid))
-            );
+            text = this.replaceWatermark(text, singleEmojiDomainPattern, args => this.isObfuscatedSiteDomain(args[1]));
+            text = this.replaceWatermark(text, borderPattern, args => isBorderWatermark(args[1], args[2], args[3]));
             textNode.nodeValue = text;
         }
     }
@@ -377,7 +410,7 @@ class TtksTwParser extends Parser {
             let match = args[0];
             let string = args[args.length - 1];
             let offset = args[args.length - 2];
-            if (shouldRemove && !shouldRemove(...args)) {
+            if (shouldRemove && !shouldRemove(args)) {
                 return match;
             }
             let before = string.slice(0, offset);
