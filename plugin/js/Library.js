@@ -30,6 +30,18 @@ class Library { // eslint-disable-line no-unused-vars
             && (prefs?.tocReindexIntervalDays?.value === "0");
     }
 
+    static isSinglePageTocForUrl(storyUrl) {
+        if (!util.isUrl(storyUrl) || (typeof parserFactory === "undefined")) {
+            return false;
+        }
+        try {
+            let siteParser = parserFactory.fetchByUrl(storyUrl);
+            return Boolean(siteParser?.isSinglePageToc?.());
+        } catch {
+            return false;
+        }
+    }
+
     static LibSetToStorage(items) {
         return new Promise((resolve, reject) => {
             chrome.storage.local.set(items, function() {
@@ -1333,6 +1345,19 @@ class Library { // eslint-disable-line no-unused-vars
         let LibTemplateReindex = document.getElementById("LibTemplateReindex")?.innerHTML ?? "Reindex";
         let LibTemplateReindexAll = document.getElementById("LibTemplateReindexAll")?.innerHTML ?? "Reindex All";
         let showReindexControls = Library.isManualReindexModeEnabled();
+        let singlePageByLibId = new Map();
+        let showReindexAll = false;
+        if (showReindexControls && (CurrentLibKeys.length > 0)) {
+            let storyUrlKeys = CurrentLibKeys.map(id => "LibStoryURL" + id);
+            let storyUrls = await Library.LibGetFromStorageArray(storyUrlKeys);
+            for (let id of CurrentLibKeys) {
+                let isSingle = Library.isSinglePageTocForUrl(storyUrls["LibStoryURL" + id]);
+                singlePageByLibId.set(id, isSingle);
+                if (!isSingle) {
+                    showReindexAll = true;
+                }
+            }
+        }
         let LibTemplateDownload = document.getElementById("LibTemplateDownload").innerHTML;
         let LibTemplateNewChapter = document.getElementById("LibTemplateNewChapter").innerHTML;
         let LibTemplateURL = document.getElementById("LibTemplateURL").innerHTML;
@@ -1368,7 +1393,7 @@ class Library { // eslint-disable-line no-unused-vars
         }
         LibRenderString += "<div style='display:flex; justify-content: center; gap: 4px;'>";
         LibRenderString += "<button id='libupdateall'>"+document.getElementById("LibTemplateUpdateAll").innerHTML+"</button>";
-        if (showReindexControls) {
+        if (showReindexAll) {
             LibRenderString += "<button id='libreindexall'>" + LibTemplateReindexAll + "</button>";
         }
         LibRenderString += "</div>";
@@ -1399,7 +1424,7 @@ class Library { // eslint-disable-line no-unused-vars
             LibRenderString += "</div>";
             Library.AppendHtmlInDiv(LibRenderString, LibRenderResult, "LibDivRenderWraper");
             document.getElementById("libupdateall").addEventListener("click", function() {Library.Libupdateall();});
-            if (showReindexControls) {
+            if (showReindexAll) {
                 document.getElementById("libreindexall").addEventListener("click", function() {Library.LibReindexAll();});
             }
             for (let i = 0; i < CurrentLibKeys.length; i++) {
@@ -1425,7 +1450,7 @@ class Library { // eslint-disable-line no-unused-vars
                 }
                 LibRenderString += "<button data-libepubid="+CurrentLibKeys[i]+" id='LibDeleteEpub"+CurrentLibKeys[i]+"'>"+LibTemplateDeleteEpub+"</button>";
                 LibRenderString += "<button data-libepubid="+CurrentLibKeys[i]+" id='LibUpdateNewChapter"+CurrentLibKeys[i]+"'>"+LibTemplateUpdateNewChapter+"</button>";
-                if (showReindexControls) {
+                if (showReindexControls && !singlePageByLibId.get(CurrentLibKeys[i])) {
                     LibRenderString += "<button data-libepubid=" + CurrentLibKeys[i] + " id='LibReindex" + CurrentLibKeys[i] + "'>" + LibTemplateReindex + "</button>";
                 }
                 LibRenderString += "<button data-libepubid="+CurrentLibKeys[i]+" id='LibDownload"+CurrentLibKeys[i]+"'>"+LibTemplateDownload+"</button>";
@@ -1476,7 +1501,7 @@ class Library { // eslint-disable-line no-unused-vars
             LibRenderString += "</div>";
             Library.AppendHtmlInDiv(LibRenderString, LibRenderResult, "LibDivRenderWraper");
             document.getElementById("libupdateall").addEventListener("click", function() {Library.Libupdateall();});
-            if (showReindexControls) {
+            if (showReindexAll) {
                 document.getElementById("libreindexall").addEventListener("click", function() {Library.LibReindexAll();});
             }
             if (ShowAdvancedOptions) {
@@ -1495,7 +1520,7 @@ class Library { // eslint-disable-line no-unused-vars
             for (let i = 0; i < CurrentLibKeys.length; i++) {
                 document.getElementById("LibDeleteEpub"+CurrentLibKeys[i]).addEventListener("click", function() {Library.LibDeleteEpub(this);});
                 document.getElementById("LibUpdateNewChapter"+CurrentLibKeys[i]).addEventListener("click", function() {Library.LibUpdateNewChapter(this);});
-                if (showReindexControls) {
+                if (showReindexControls && !singlePageByLibId.get(CurrentLibKeys[i])) {
                     document.getElementById("LibReindex" + CurrentLibKeys[i]).addEventListener("click", function() {Library.LibReindex(this);});
                 }
                 document.getElementById("LibDownload"+CurrentLibKeys[i]).addEventListener("click", function() {Library.LibDownload(this);});
@@ -2152,8 +2177,20 @@ class Library { // eslint-disable-line no-unused-vars
         }
         let LibArray = await Library.LibGetFromStorage("LibArray") || [];
         ErrorLog.SuppressErrorLog = true;
+        let didFetchAny = false;
         try {
             for (let i = 0; i < LibArray.length; i++) {
+                let storyUrl = await Library.LibGetFromStorage("LibStoryURL" + LibArray[i]);
+                if (Library.isSinglePageTocForUrl(storyUrl)) {
+                    continue;
+                }
+                if (didFetchAny) {
+                    try {
+                        await main.getCurrentParser().rateLimitDelay();
+                    } catch {
+                        // Ignore missing parser
+                    }
+                }
                 Library.LibClearFields();
                 let obj = {
                     dataset: {
@@ -2163,15 +2200,9 @@ class Library { // eslint-disable-line no-unused-vars
                         libforceReindex: "yes"
                     }
                 };
-                document.getElementById("startingUrlInput").value = await Library.LibGetFromStorage("LibStoryURL" + LibArray[i]);
+                document.getElementById("startingUrlInput").value = storyUrl;
                 await main.onLoadAndAnalyseButtonClick.call(obj);
-                if (i < LibArray.length - 1) {
-                    try {
-                        await main.getCurrentParser().rateLimitDelay();
-                    } catch {
-                        // Ignore missing parser
-                    }
-                }
+                didFetchAny = true;
             }
         } finally {
             Library.LibClearFields();
@@ -2452,10 +2483,20 @@ class Library { // eslint-disable-line no-unused-vars
 
     static LibSaveTextURLChange(obj) {
         let LibGetFileAndName = obj.id;
+        let isStoryUrlChange = obj.id.startsWith("LibStoryURL") && (obj.dataset?.libepubid != null);
         chrome.storage.local.set({
             [LibGetFileAndName]: obj.value
+        }, function() {
+            if (isStoryUrlChange && Library.isManualReindexModeEnabled()) {
+                let libId = obj.dataset.libepubid;
+                let hasReindexBtn = document.getElementById("LibReindex" + libId) != null;
+                let shouldHaveReindexBtn = !Library.isSinglePageTocForUrl(obj.value);
+                if (hasReindexBtn !== shouldHaveReindexBtn) {
+                    Library.LibRenderSavedEpubs();
+                }
+            }
         });
-        if (obj.id.startsWith("LibStoryURL") && (obj.dataset?.libepubid != null)) {
+        if (isStoryUrlChange) {
             let libId = obj.dataset.libepubid;
             if (Library.activeSearch?.libId === libId) {
                 Library.clearActiveSearch();
