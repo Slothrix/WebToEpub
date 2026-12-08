@@ -49,7 +49,7 @@ class ShuParser extends Parser {
         let genres = [...dom.querySelectorAll(".booknav2 > p:nth-child(3) a")];
 
         let tagHeader = dom.querySelector(".tagtitle");
-        if (tagHeader?.textContent == "标签") { 
+        if (tagHeader?.textContent == "标签") {
             let tags = [...dom.querySelectorAll("#tagul a")];
             return [...genres, ...tags].map(e => e.textContent).join(", ");
         }
@@ -58,7 +58,7 @@ class ShuParser extends Parser {
     }
 
     extractDescription(dom) { // We only take the first p element that holds the description, the second one holds the story keywords.
-        return dom.querySelector(".navtxt > p:nth-child(1)").textContent.trim(); 
+        return dom.querySelector(".navtxt > p:nth-child(1)").textContent.trim();
     }
 
     async fetchChapter(url) {
