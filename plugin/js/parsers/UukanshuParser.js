@@ -5,7 +5,7 @@ parserFactory.register("uukanshu.cc", () => new UukanshuParser());
 class UukanshuParser extends Parser {
     constructor() {
         super();
-        this.minimumThrottle = 1000
+        this.minimumThrottle = 1000;
         this.tocPagination = "single";
         this.tocOrder = "ascending";
     }

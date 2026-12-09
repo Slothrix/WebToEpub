@@ -165,8 +165,8 @@ class XsNetworkParser extends Parser {
     getCurrentTocPage(dom) {
         let curLi = dom.querySelector(".pageS .dropDown li.cur[data-p]");
         let raw = curLi?.getAttribute("data-p")
-        || dom.querySelector(".page2 .chapter_page select option[selected]")?.getAttribute("value")
-        || dom.querySelector(".page2 .chapter_page select option")?.getAttribute("value");
+            || dom.querySelector(".page2 .chapter_page select option[selected]")?.getAttribute("value")
+            || dom.querySelector(".page2 .chapter_page select option")?.getAttribute("value");
         let parsed = parseInt(raw, 10);
         return isNaN(parsed) ? 1 : parsed;
     }
@@ -527,7 +527,7 @@ class XsNetworkParser extends Parser {
 
     isBrSeparatedParagraph(p) {
         return (p.querySelector("p, div, table, ul, ol, pre, code") == null)
-        && (p.querySelectorAll("br").length >= 2);
+            && (p.querySelectorAll("br").length >= 2);
     }
 
     splitBrContainerIntoParagraphs(doc, nodes) {
@@ -736,11 +736,24 @@ class XsNetworkParser extends Parser {
         return /_cf_chl_opt|Just a moment\.\.\.|Input verify code above|Verify Yourself|Human Verification|Checking your browser|人机验证|安全验证|请完成验证|滑动验证/i.test(text);
     }
 
-    isNoContentToError403AndContentNull() {
-        return false;
+    isCustomHTTPError(response) {
+        return (response != null) && this.isCaptchaUrl(response.url);
     }
 
-    isCustomError(response) {
+    setCustomHTTPErrorResponse(url, wrapOptions, checkedresponse) {
+        let responseUrl = checkedresponse?.url || url;
+        return {
+            url: url,
+            wrapOptions: wrapOptions,
+            response: {
+                url: responseUrl,
+                status: 403,
+                retryDelay: []
+            }
+        };
+    }
+
+    isCustom200Error(response) {
         if (response == null) {
             return false;
         }
@@ -770,7 +783,7 @@ class XsNetworkParser extends Parser {
         return false;
     }
 
-    setCustomErrorResponse(url, wrapOptions, checkedresponse) {
+    setCustom200ErrorResponse(url, wrapOptions, checkedresponse) {
         let responseUrl = checkedresponse?.response?.url || url;
         let isApiEndpoint = this.isTocApiUrl(url) || this.isTocApiUrl(responseUrl);
         let parsed = this.tryParseTocJson(checkedresponse);
@@ -820,15 +833,15 @@ class XsNetworkParser extends Parser {
 
     extractTitleImpl(dom) {
         let raw = dom.querySelector(".bookDetail .txtb .name a, .bookDetail .txtb .name h1")?.textContent?.trim()
-        || dom.querySelector("meta[property='og:novel:book_name']")?.getAttribute("content")?.trim()
-        || dom.querySelector("meta[property='og:title']")?.getAttribute("content")?.trim();
+            || dom.querySelector("meta[property='og:novel:book_name']")?.getAttribute("content")?.trim()
+            || dom.querySelector("meta[property='og:title']")?.getAttribute("content")?.trim();
         return raw ? this.cleanTitle(raw) : null;
     }
 
     extractAuthor(dom) {
         let author = dom.querySelector(".bookDetail .info dd a")?.textContent?.trim()
-        || dom.querySelector(".bookDetail .infoM dd")?.textContent?.trim()
-        || dom.querySelector("meta[property='og:novel:author']")?.getAttribute("content")?.trim();
+            || dom.querySelector(".bookDetail .infoM dd")?.textContent?.trim()
+            || dom.querySelector("meta[property='og:novel:author']")?.getAttribute("content")?.trim();
         return author || super.extractAuthor(dom);
     }
 
@@ -838,7 +851,7 @@ class XsNetworkParser extends Parser {
 
     extractSubject(dom) {
         let category = dom.querySelector("meta[property='og:novel:category']")?.getAttribute("content")?.trim()
-        || dom.querySelector(".bookDetail .tit .name")?.textContent?.trim();
+            || dom.querySelector(".bookDetail .tit .name")?.textContent?.trim();
         let tags = [...dom.querySelectorAll(".bookDetail .introM .labels span")]
             .map(e => e.textContent.trim())
             .filter(Boolean);
@@ -860,14 +873,14 @@ class XsNetworkParser extends Parser {
 
     extractDescription(dom) {
         let desc = dom.querySelector(".bookDetail .txtb .intro")?.textContent
-        || dom.querySelector("meta[property='og:description']")?.getAttribute("content")
-        || "";
+            || dom.querySelector("meta[property='og:description']")?.getAttribute("content")
+            || "";
         return desc.trim().replace(/^简介[:：]\s*/, "").trim();
     }
 
     findChapterTitle(dom) {
         let titleEl = dom.querySelector(".conBox .titBox h1.title")
-        || dom.querySelector("h1.title");
+            || dom.querySelector("h1.title");
         if (titleEl != null) {
             let cleaned = this.cleanTitle(titleEl.textContent);
             return cleaned || null;
@@ -1131,10 +1144,9 @@ class XsNetworkErrorHandler extends FetchErrorHandler {
         let status = response?.status;
         let isCaptchaRedirect = this.isCaptchaUrl(responseUrl) || this.isCaptchaUrl(openUrl);
         let isCaptcha = isCaptchaRedirect
-        || (status === 403)
-        || (wrapOptions.retry?.HTTP === 403);
+            || (status === 403)
+            || (wrapOptions.retry?.HTTP === 403);
 
-        let userPreferences = this.parser?.userPreferences ?? main?.getUserPreferences?.();
         let host = this.getSafeHostname(openUrl, url);
         let msg;
         if (isCaptchaRedirect) {
@@ -1144,10 +1156,10 @@ class XsNetworkErrorHandler extends FetchErrorHandler {
                 + this.makeFailCanRetryMessage(url, status)
             );
         } else if (isCaptcha) {
-            let warning = userPreferences?.noContentToError403?.value
-                ? UIText.Warning.warningNoContentTo403ErrorResponse(host)
-                : UIText.Warning.warning403ErrorResponse(host);
-            msg = new Error(warning + this.makeFailCanRetryMessage(url, status));
+            msg = new Error(
+                UIText.Warning.warning403ErrorResponse(host)
+                + this.makeFailCanRetryMessage(url, status)
+            );
         } else {
             msg = new Error(this.makeFailCanRetryMessage(url, status ?? failError.message));
         }
