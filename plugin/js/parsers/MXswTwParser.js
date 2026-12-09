@@ -711,35 +711,50 @@ class MXswTwParser extends Parser {
 
     isKnownSiteBannerText(text) {
         let normalized = MXswTwParser.normalizeWatermarkText(text);
-        if (/(?:台灣小說網|台湾小说网|m\.xsw\.tw|www\.xsw\.tw|\bxsw\.tw\b|ttks?\.tw|sudugu[a-z0-9-]*\.[a-z]{2,6})/.test(normalized)) {
+        if (/(?:m\.xsw\.tw|www\.xsw\.tw|\bxsw\.tw\b|ttks?\.tw|sudugu[a-z0-9-]*\.[a-z]{2,6})/i.test(normalized)) {
             return true;
         }
         if (/速\s*[讀读]\s*[穀谷]/.test(normalized)) {
             return true;
         }
-        if (/(?:本書|本文)由.{0,45}(?:全網)?(?:獨家)?(?:首發|首发)/.test(normalized)) {
+        if (/(?:台灣小說網|台湾小说网)(?:手機閱讀|手机阅读|免費為大家提供|免费为大家提供|無彈窗|无弹窗)/.test(normalized)) {
+            return true;
+        }
+        if (/(?:寫到這[裏裡]我希望讀者|写到这里我希望读者|記一下我們域名|记一下我们域名)/.test(normalized)) {
+            return true;
+        }
+        if (/(?:請|请)?(?:記住|记住)[^。！？「」『』“”\n]{1,160}(?:觀看最快的章節更新|观看最快的章节更新)/.test(normalized)) {
+            return true;
+        }
+        if (/(?:請|请)?(?:記住|记住)[^。！？「」『』“”\n]{1,50}(?:追台灣小說|讀台灣小說|讀台灣好書|追台湾小说|读台湾小说|读台湾好书)/.test(normalized)) {
+            return true;
+        }
+        if (/(?:本書|本文)由\S{1,45}(?:全網)?(?:獨家)?(?:首發|首发)/.test(normalized)) {
             return true;
         }
         if (/(?:請|请)?(?:記住|记住|收藏)本站(?:域名|網址|网址)?|無錯章節|无错章节|無彈窗(?:免費)?閱讀|无弹窗(?:免费)?阅读|章節報錯|章节报错|手機用戶請瀏覽|手机用户请浏览/.test(normalized)) {
             return true;
         }
-        return /[?？]{3,}\s*[.．。]\s*[?？]{2,}/.test(text);
+        return /(?:[?？]{3,}\s*[.．]\s*[?？]{2,}|[a-z0-9?]*\?{2,}[a-z0-9?]*\.[a-z0-9?]*\?{2,}[a-z0-9?]*|(?:[a-z0-9]\?{2,}){2,}[a-z0-9?]*\.[a-z0-9?]{2,})/i.test(text);
     }
 
     isObfuscatedSiteDomain(text) {
         let normalized = MXswTwParser.normalizeWatermarkText(text);
         return /[6６⑥➅❻𝟨𝟔𝟞𝟼➏⑹⒍][9９⑨➈❾𝟫𝟗𝟡𝟿➒⑼⒐][^\s]{1,8}[.．][^\s]{2,4}/u.test(text)
             || /\b(?:69shu|69shuba|69yuedu|xsw|ttks|twkan|piaotian|biquge|uukanshu|qidian|sudugu)[a-z0-9-]*\.[a-z]{2,6}\b/.test(normalized)
-            || /[?？]{3,}\s*[.．]\s*[?？]{2,}/.test(text)
+            || /(?:[?？]{3,}\s*[.．]\s*[?？]{2,}|[a-z0-9?]*\?{2,}[a-z0-9?]*\.[a-z0-9?]*\?{2,}[a-z0-9?]*|(?:[a-z0-9]\?{2,}){2,}[a-z0-9?]*\.[a-z0-9?]{2,})/i.test(text)
             || this.isKnownSiteBannerText(text);
     }
 
     isJunkParagraphText(text) {
+        if (text.length > 150 || /[「」『』“”]/.test(text)) {
+            return false;
+        }
         if (this.isKnownSiteBannerText(text)) {
             return true;
         }
         let normalized = MXswTwParser.normalizeWatermarkText(text);
-        let hasUrlOrDomain = /(?:https?:\/\/[^\s]+|\bwww\.[a-z0-9-]+\.[a-z]{2,}|\b[a-z0-9-]{3,}\.(?:com|net|org|tw|cc|cn|la|me|co|in|cx|xyz|info|vip|top|club|site|online|icu)\b)/i.test(normalized);
+        let hasUrlOrDomain = /(?:https?:\/\/[a-z0-9.-]+|\bwww\.[a-z0-9-]+\.[a-z]{2,}|\b[a-z0-9-]{3,}\.(?:com|net|org|tw|cc|cn|la|me|co|in|cx|xyz|info|vip|top|club|site|online|icu)\b)/i.test(normalized);
         let hasPromoLead = /(?:請記住|记住|請收藏|收藏|看書就上|看书就上|看小說就上|看小说就上|追書就上|追书就上|免費閱讀|免费阅读|免費看書|免费看书|全網首發|全网首发|本書首發|本书首发|最新網址|最新网址|備用網址|备用网址|永久網址|永久网址|最新章節|最新章节|無彈窗|无弹窗|更新最快|盡在|尽在|請訪問|请访问|請登錄|请登录|小說網|小说网)/.test(normalized);
 
         if (hasUrlOrDomain && hasPromoLead) {
@@ -749,7 +764,7 @@ class MXswTwParser extends Parser {
             if (hasUrlOrDomain && !/[。！？]/.test(text)) {
                 return true;
             }
-            if (/(?:全網首發|全网首发|本書首發|本书首发|最新網址|最新网址|備用網址|备用网址|永久網址|永久网址|本章未完|點此報錯|点此报错)/.test(normalized)) {
+            if (/(?:全網首發|全网首发|本書首發|本书首发|最新網址|最新网址|備用網址|备用网址|永久網址|永久网址|本章未完|點此報錯|点此报错|台灣小說網|台湾小说网)/.test(normalized)) {
                 return true;
             }
             if (!/[。！？；：，、]/.test(text) && /^[a-z0-9?.\s_*~•★☆-]+$/i.test(normalized) && /[a-z?]{2,}\.[a-z?]{2,6}/i.test(normalized)) {
@@ -820,8 +835,10 @@ class MXswTwParser extends Parser {
             node = walker.nextNode();
         }
 
-        const inlinePromoDomainPattern = /(?:(?:請|请)?(?:記住|记住|收藏)(?:我們|我们|本站)?|看(?:書|书|小說|小说)就上|追(?:書|书)就上)[\s\u00a0\u3000]*[^\n\r。！？；：「」『』]{0,25}?(?:https?:\/\/[^\s\u00a0\u3000]+|www\.[a-z0-9-]+\.[a-z]{2,}[^\s\u00a0\u3000]*|[a-z0-9-]{3,}\.(?:com|net|org|tw|cc|cn|la|me|co|in|cx|xyz|info|vip|top|club|site|online|icu)(?:\/[^\s\u00a0\u3000]*)?)/gi;
-        const inlineBrandPattern = /(?:速[\s\u00a0\u3000]*[讀读][\s\u00a0\u3000]*[穀谷]|台灣小說網|台湾小说网)(?:[\s\u00a0\u3000]*(?:https?:\/\/[^\s\u00a0\u3000]+|www\.[a-z0-9-]+\.[a-z]{2,}[^\s\u00a0\u3000]*))?/gi;
+        const inlineBracketedWatermarkPattern = /[([（【]\s*(?:(?:請|请)?(?:記住|记住)[^()[\]（）【】\n。！？「」『』“”]{1,160}(?:觀看最快的章節更新|观看最快的章节更新|追台灣小說|讀台灣小說|讀台灣好書|追台湾小说|读台湾小说|读台湾好书)[^()[\]（）【】\n。！？「」『』“”]{0,40}|[^()[\]（）【】\n。！？「」『』“”]{0,40}(?:寫到這[裏裡]我希望讀者|写到这里我希望读者|記一下我們域名|记一下我们域名)[^()[\]（）【】\n。！？「」『』“”]{0,160})\s*[)\]）】]/g;
+        const inlinePromoDomainPattern = /(?:(?:請|请)?(?:記住|记住|收藏)(?:我們|我们|本站)?|看(?:書|书|小說|小说)就上|追(?:書|书)就上)[\s\u00a0\u3000]*[^\n\r。！？；：「」『』]{0,25}?(?:https?:\/\/[a-z0-9.-]+(?:\/[a-z0-9_./~?&=%#-]*)?|www\.[a-z0-9-]+\.[a-z]{2,}(?:\/[a-z0-9_./~?&=%#-]*)?|[a-z0-9-]{3,}\.(?:com|net|org|tw|cc|cn|la|me|co|in|cx|xyz|info|vip|top|club|site|online|icu)(?:\/[a-z0-9_./~?&=%#-]*)?)/gi;
+        const inlineBrandPattern = /(?:速[\s\u00a0\u3000]*[讀读][\s\u00a0\u3000]*[穀谷])(?:[\s\u00a0\u3000]*(?:https?:\/\/[a-z0-9.-]+(?:\/[a-z0-9_./~?&=%#-]*)?|www\.[a-z0-9-]+\.[a-z]{2,}(?:\/[a-z0-9_./~?&=%#-]*)?))?/gi;
+        const obfuscatedQuestionDomainPattern = /(?:[?？]{3,}\s*[.．]\s*[?？]{2,}|[a-z0-9?]*\?{2,}[a-z0-9?]*\.[a-z0-9?]*\?{2,}[a-z0-9?]*|(?:[a-z0-9]\?{2,}){2,}[a-z0-9?]*\.[a-z0-9?]{2,})/gi;
 
         for (let textNode of textNodes) {
             let text = textNode.nodeValue;
@@ -830,9 +847,10 @@ class MXswTwParser extends Parser {
             text = this.replaceWatermark(text, emptyEmojiPairPattern);
             text = this.replaceWatermark(text, singleEmojiDomainPattern, args => this.isObfuscatedSiteDomain(args[1]));
             text = this.replaceWatermark(text, borderPattern, args => isBorderWatermark(args[1], args[2], args[3]));
+            text = text.replace(inlineBracketedWatermarkPattern, "");
             text = text.replace(inlinePromoDomainPattern, "");
             text = text.replace(inlineBrandPattern, "");
-            text = text.replace(/[?？]{3,}\s*[.．。]\s*[?？]{2,}/g, "");
+            text = text.replace(obfuscatedQuestionDomainPattern, "");
             textNode.nodeValue = text;
         }
     }
