@@ -259,7 +259,7 @@ When creating a new parser, follow these required steps:
 
 ---
 
-## 7. Migrating Parsers to Dual TOC & TOC URL Indexing
+## 7. Dual TOC & TOC URL Indexing
 
 When updating an existing parser or writing a new parser, use the guidelines below so it integrates with **Dual TOC (`Latest Chapters` + `All Chapters`)** and **TOC URL Indexing**.
 

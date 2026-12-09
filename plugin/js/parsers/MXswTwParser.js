@@ -524,6 +524,12 @@ class MXswTwParser extends Parser {
 
     convertRawDomToContent(webPage) {
         let content = super.convertRawDomToContent(webPage);
+        if (content?.querySelector("h1") != null) {
+            this.removeDuplicateTitleParagraph(content, [
+                webPage?.title,
+                content.querySelector("h1").textContent
+            ]);
+        }
         this.formatContentNewlines(content);
         return content;
     }
@@ -697,13 +703,18 @@ class MXswTwParser extends Parser {
         };
         return text
             .normalize("NFKC")
+            .replace(/(?:\u200b|\u200c|\u200d|\ufeff)/g, "")
+            .replace(/[\u00a0\u3000]+/g, " ")
             .replace(/[ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘʀꜱᴛᴜᴠᴡʏᴢ]/g, ch => smallCapsMap[ch] || ch)
             .toLowerCase();
     }
 
     isKnownSiteBannerText(text) {
         let normalized = MXswTwParser.normalizeWatermarkText(text);
-        if (/(?:台灣小說網|台湾小说网|m\.xsw\.tw|www\.xsw\.tw|\bxsw\.tw\b|ttks?\.tw)/.test(normalized)) {
+        if (/(?:台灣小說網|台湾小说网|m\.xsw\.tw|www\.xsw\.tw|\bxsw\.tw\b|ttks?\.tw|sudugu[a-z0-9-]*\.[a-z]{2,6})/.test(normalized)) {
+            return true;
+        }
+        if (/速\s*[讀读]\s*[穀谷]/.test(normalized)) {
             return true;
         }
         if (/(?:本書|本文)由.{0,45}(?:全網)?(?:獨家)?(?:首發|首发)/.test(normalized)) {
@@ -718,7 +729,7 @@ class MXswTwParser extends Parser {
     isObfuscatedSiteDomain(text) {
         let normalized = MXswTwParser.normalizeWatermarkText(text);
         return /[6６⑥➅❻𝟨𝟔𝟞𝟼➏⑹⒍][9９⑨➈❾𝟫𝟗𝟡𝟿➒⑼⒐][^\s]{1,8}[.．][^\s]{2,4}/u.test(text)
-            || /\b(?:69shu|69shuba|69yuedu|xsw|ttks|twkan|piaotian|biquge|uukanshu|qidian)[a-z0-9-]*\.[a-z]{2,6}\b/.test(normalized)
+            || /\b(?:69shu|69shuba|69yuedu|xsw|ttks|twkan|piaotian|biquge|uukanshu|qidian|sudugu)[a-z0-9-]*\.[a-z]{2,6}\b/.test(normalized)
             || /[?？]{3,}\s*[.．]\s*[?？]{2,}/.test(text)
             || this.isKnownSiteBannerText(text);
     }
@@ -728,7 +739,16 @@ class MXswTwParser extends Parser {
             return true;
         }
         let normalized = MXswTwParser.normalizeWatermarkText(text);
-        if (text.length <= 60 && !/[「」『』“”"']/.test(text)) {
+        let hasUrlOrDomain = /(?:https?:\/\/[^\s]+|\bwww\.[a-z0-9-]+\.[a-z]{2,}|\b[a-z0-9-]{3,}\.(?:com|net|org|tw|cc|cn|la|me|co|in|cx|xyz|info|vip|top|club|site|online|icu)\b)/i.test(normalized);
+        let hasPromoLead = /(?:請記住|记住|請收藏|收藏|看書就上|看书就上|看小說就上|看小说就上|追書就上|追书就上|免費閱讀|免费阅读|免費看書|免费看书|全網首發|全网首发|本書首發|本书首发|最新網址|最新网址|備用網址|备用网址|永久網址|永久网址|最新章節|最新章节|無彈窗|无弹窗|更新最快|盡在|尽在|請訪問|请访问|請登錄|请登录|小說網|小说网)/.test(normalized);
+
+        if (hasUrlOrDomain && hasPromoLead) {
+            return true;
+        }
+        if (text.length <= 80 && !/[「」『』“”"']/.test(text)) {
+            if (hasUrlOrDomain && !/[。！？]/.test(text)) {
+                return true;
+            }
             if (/(?:全網首發|全网首发|本書首發|本书首发|最新網址|最新网址|備用網址|备用网址|永久網址|永久网址|本章未完|點此報錯|点此报错)/.test(normalized)) {
                 return true;
             }
@@ -800,6 +820,9 @@ class MXswTwParser extends Parser {
             node = walker.nextNode();
         }
 
+        const inlinePromoDomainPattern = /(?:(?:請|请)?(?:記住|记住|收藏)(?:我們|我们|本站)?|看(?:書|书|小說|小说)就上|追(?:書|书)就上)[\s\u00a0\u3000]*[^\n\r。！？；：「」『』]{0,25}?(?:https?:\/\/[^\s\u00a0\u3000]+|www\.[a-z0-9-]+\.[a-z]{2,}[^\s\u00a0\u3000]*|[a-z0-9-]{3,}\.(?:com|net|org|tw|cc|cn|la|me|co|in|cx|xyz|info|vip|top|club|site|online|icu)(?:\/[^\s\u00a0\u3000]*)?)/gi;
+        const inlineBrandPattern = /(?:速[\s\u00a0\u3000]*[讀读][\s\u00a0\u3000]*[穀谷]|台灣小說網|台湾小说网)(?:[\s\u00a0\u3000]*(?:https?:\/\/[^\s\u00a0\u3000]+|www\.[a-z0-9-]+\.[a-z]{2,}[^\s\u00a0\u3000]*))?/gi;
+
         for (let textNode of textNodes) {
             let text = textNode.nodeValue;
             text = this.replaceWatermark(text, symEmojiPattern, args => isJunkPayload(args[2], args[3], args[4]));
@@ -807,6 +830,8 @@ class MXswTwParser extends Parser {
             text = this.replaceWatermark(text, emptyEmojiPairPattern);
             text = this.replaceWatermark(text, singleEmojiDomainPattern, args => this.isObfuscatedSiteDomain(args[1]));
             text = this.replaceWatermark(text, borderPattern, args => isBorderWatermark(args[1], args[2], args[3]));
+            text = text.replace(inlinePromoDomainPattern, "");
+            text = text.replace(inlineBrandPattern, "");
             text = text.replace(/[?？]{3,}\s*[.．。]\s*[?？]{2,}/g, "");
             textNode.nodeValue = text;
         }
@@ -858,19 +883,73 @@ class MXswTwParser extends Parser {
         }
     }
 
-    removeDuplicateTitleParagraph(element) {
+    static normalizeTitleForCompare(text, stripPunctuation = false) {
+        if (util.isNullOrEmpty(text)) {
+            return "";
+        }
+        let normalized = text
+            .normalize("NFKC")
+            .replace(/(?:\u200b|\u200c|\u200d|\ufeff)/g, "")
+            .replace(/[\s\u00a0\u3000]+/g, "");
+        if (stripPunctuation) {
+            normalized = normalized.replace(/[,.:;!?()[\]{}<>'"`~_+*/|\\，。：；！？（）【】「」『』、·—–…-]/g, "");
+        }
+        return normalized;
+    }
+
+    static stripTitleTrailingTags(text) {
+        if (util.isNullOrEmpty(text)) {
+            return "";
+        }
+        return text
+            .normalize("NFKC")
+            .replace(/(?:\s*[([【（]\s*(?:求[^()[\]【】（）]{1,30}|第?\s*\d+\s*\/\s*\d+\s*[頁页]?|[0-9.]+\s*[kKwW萬万字]?|加更|補更|感謝[^()[\]【】（）]{0,30}|修)\s*[)\]】）])+\s*$/g, "")
+            .trim();
+    }
+
+    static isSameTitleText(paragraphText, candidateTitle) {
+        if (util.isNullOrEmpty(paragraphText) || util.isNullOrEmpty(candidateTitle)) {
+            return false;
+        }
+        if (MXswTwParser.normalizeTitleForCompare(paragraphText, false) === MXswTwParser.normalizeTitleForCompare(candidateTitle, false)) {
+            return true;
+        }
+        let looseP = MXswTwParser.normalizeTitleForCompare(paragraphText, true);
+        let looseT = MXswTwParser.normalizeTitleForCompare(candidateTitle, true);
+        if (looseP.length > 0 && looseP === looseT) {
+            return true;
+        }
+        let strippedP = MXswTwParser.normalizeTitleForCompare(MXswTwParser.stripTitleTrailingTags(paragraphText), true);
+        let strippedT = MXswTwParser.normalizeTitleForCompare(MXswTwParser.stripTitleTrailingTags(candidateTitle), true);
+        return strippedP.length >= 4 && strippedP === strippedT;
+    }
+
+    removeDuplicateTitleParagraph(element, extraTitles = []) {
+        if (!element) {
+            return;
+        }
+        let candidateTitles = [
+            this.findChapterTitle(element.ownerDocument),
+            ...extraTitles
+        ].filter(t => !util.isNullOrEmpty(t));
+
+        if (candidateTitles.length === 0) {
+            return;
+        }
+
         let paragraphs = [...element.querySelectorAll("p")];
-        if (paragraphs.length <= 1) {
-            return;
-        }
-        let title = this.findChapterTitle(element.ownerDocument);
-        if (!title) {
-            return;
-        }
-        let normalize = s => s.replace(/\s+/g, "");
-        let firstP = paragraphs[0];
-        if (firstP.childElementCount === 0 && normalize(firstP.textContent) === normalize(title)) {
+        while (paragraphs.length > 1) {
+            let firstP = paragraphs[0];
+            if (firstP.querySelector("img, image, svg") != null) {
+                break;
+            }
+            let pText = firstP.textContent;
+            let matchesTitle = candidateTitles.some(t => MXswTwParser.isSameTitleText(pText, t));
+            if (!matchesTitle) {
+                break;
+            }
             firstP.remove();
+            paragraphs.shift();
         }
     }
 
