@@ -546,7 +546,7 @@ class MXswTwParser extends Parser {
             if (!node.isConnected) {
                 continue;
             }
-            if (/[\u00a0"=]|pubadx|^amp-/i.test(node.tagName)) {
+            if (/^(?:content|amp-)|[\u00a0"=]|pubadx/i.test(node.tagName)) {
                 util.flattenNode(node);
             }
         }
@@ -599,7 +599,7 @@ class MXswTwParser extends Parser {
                                 resultNodes.push(node);
                             }
                         }
-                    } else if (node.tagName === "DIV") {
+                    } else if (node.tagName === "DIV" || node.tagName === "CONTENT" || node.tagName === "SECTION" || node.tagName === "ARTICLE") {
                         processNodeList([...node.childNodes]);
                         flushBuffer();
                     } else {
@@ -614,9 +614,183 @@ class MXswTwParser extends Parser {
         processNodeList([...element.childNodes]);
         flushBuffer();
 
+        resultNodes = this.mergeBrokenBracketParagraphs(resultNodes);
+
         element.textContent = "";
         for (let node of resultNodes) {
             element.appendChild(node);
+        }
+    }
+
+    mergeBrokenBracketParagraphs(nodes) {
+        const maxLookahead = 20;
+        const maxMergedChars = 2500;
+        let merged = [];
+        let i = 0;
+
+        while (i < nodes.length) {
+            let current = nodes[i];
+            if (current.nodeType !== Node.ELEMENT_NODE || current.tagName !== "P") {
+                merged.push(current);
+                i++;
+                continue;
+            }
+
+            MXswTwParser.normalizeSameBracketOpenersInParagraph(current);
+            let initialState = MXswTwParser.scanBracketsWithStack(current.textContent, []);
+            if (initialState.stack.length === 0) {
+                merged.push(current);
+                i++;
+                continue;
+            }
+
+            let runningStack = [...initialState.stack];
+            let totalChars = current.textContent.length;
+            let lastProgressJ = i;
+            let stackAtProgress = [...initialState.stack];
+            let lastValidJ = i;
+            let conflictAtJ = null;
+            let closedAtJ = null;
+            let maxJ = Math.min(nodes.length - 1, i + maxLookahead);
+
+            for (let j = i + 1; j <= maxJ; j++) {
+                let nextNode = nodes[j];
+                if (nextNode.nodeType !== Node.ELEMENT_NODE || nextNode.tagName !== "P") {
+                    break;
+                }
+                let nextText = nextNode.textContent;
+                if (totalChars + nextText.length > maxMergedChars) {
+                    break;
+                }
+                let nextState = MXswTwParser.scanBracketsWithStack(nextText, runningStack);
+                if (nextState.conflict) {
+                    conflictAtJ = j;
+                    break;
+                }
+                if (nextState.stack.length < runningStack.length) {
+                    lastProgressJ = j;
+                    stackAtProgress = [...nextState.stack];
+                }
+                runningStack = nextState.stack;
+                totalChars += nextText.length;
+                lastValidJ = j;
+                if (runningStack.length === 0) {
+                    closedAtJ = j;
+                    break;
+                }
+            }
+
+            if (closedAtJ != null) {
+                for (let k = i + 1; k <= closedAtJ; k++) {
+                    MXswTwParser.appendParagraphContent(current, nodes[k]);
+                }
+                merged.push(current);
+                i = closedAtJ + 1;
+            } else if (conflictAtJ != null) {
+                for (let k = i + 1; k <= lastValidJ; k++) {
+                    MXswTwParser.appendParagraphContent(current, nodes[k]);
+                }
+                let missingClosers = runningStack
+                    .slice()
+                    .reverse()
+                    .map(op => (op === "【") ? "】" : "」")
+                    .join("");
+                MXswTwParser.appendTextToParagraph(current, missingClosers);
+                merged.push(current);
+                i = lastValidJ + 1;
+            } else {
+                for (let k = i + 1; k <= lastProgressJ; k++) {
+                    MXswTwParser.appendParagraphContent(current, nodes[k]);
+                }
+                let missingClosers = stackAtProgress
+                    .slice()
+                    .reverse()
+                    .map(op => (op === "【") ? "】" : "」")
+                    .join("");
+                MXswTwParser.appendTextToParagraph(current, missingClosers);
+                merged.push(current);
+                i = lastProgressJ + 1;
+            }
+        }
+
+        return merged;
+    }
+
+    static normalizeSameBracketOpenersInParagraph(p) {
+        let doc = p.ownerDocument;
+        let walker = doc.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+        let textNodes = [];
+        let node = walker.nextNode();
+        while (node != null) {
+            textNodes.push(node);
+            node = walker.nextNode();
+        }
+        let stack = [];
+        for (let textNode of textNodes) {
+            let val = textNode.nodeValue;
+            let out = "";
+            let changed = false;
+            for (let ch of val) {
+                if (ch === "【" || ch === "「") {
+                    if (stack.includes(ch)) {
+                        let missingCloser = (ch === "【") ? "】" : "」";
+                        out += missingCloser;
+                        let idx = stack.lastIndexOf(ch);
+                        stack.splice(idx, 1);
+                        changed = true;
+                    }
+                    stack.push(ch);
+                } else if (ch === "】" || ch === "」") {
+                    let expectedOpener = (ch === "】") ? "【" : "「";
+                    let idx = stack.lastIndexOf(expectedOpener);
+                    if (idx !== -1) {
+                        stack.splice(idx, 1);
+                    }
+                }
+                out += ch;
+            }
+            if (changed) {
+                textNode.nodeValue = out;
+            }
+        }
+    }
+
+    static scanBracketsWithStack(text, initialStack) {
+        let stack = [...initialStack];
+        for (let ch of text) {
+            if (ch === "【" || ch === "「") {
+                if (stack.includes(ch)) {
+                    return { conflict: true, stack: stack };
+                }
+                stack.push(ch);
+            } else if (ch === "】" || ch === "」") {
+                let expectedOpener = (ch === "】") ? "【" : "「";
+                let idx = stack.lastIndexOf(expectedOpener);
+                if (idx !== -1) {
+                    stack.splice(idx, 1);
+                }
+            }
+        }
+        return { conflict: false, stack: stack };
+    }
+
+    static appendParagraphContent(targetP, sourceP) {
+        let doc = targetP.ownerDocument;
+        if (targetP.childNodes.length > 0 && sourceP.childNodes.length > 0) {
+            targetP.appendChild(doc.createElement("br"));
+        }
+        util.moveChildElements(sourceP, targetP);
+    }
+
+    static appendTextToParagraph(p, extraText) {
+        if (util.isNullOrEmpty(extraText)) {
+            return;
+        }
+        let doc = p.ownerDocument;
+        if (p.lastChild?.nodeType === Node.TEXT_NODE) {
+            p.lastChild.nodeValue += extraText;
+        } else {
+            p.appendChild(doc.createTextNode(extraText));
         }
     }
 
@@ -625,8 +799,8 @@ class MXswTwParser extends Parser {
             return;
         }
         p.normalize();
-        const leadingWs = /^[\s\u00a0\u3000]+/;
-        const trailingWs = /[\s\u00a0\u3000]+$/;
+        const leadingWs = /^[\s\u00a0\u2003\u3000]+/;
+        const trailingWs = /[\s\u00a0\u2003\u3000]+$/;
 
         while (p.firstChild) {
             if (p.firstChild.nodeType === Node.TEXT_NODE) {
@@ -704,7 +878,8 @@ class MXswTwParser extends Parser {
         return text
             .normalize("NFKC")
             .replace(/(?:\u200b|\u200c|\u200d|\ufeff)/g, "")
-            .replace(/[\u00a0\u3000]+/g, " ")
+            .replace(/[\u00a0\u2003\u3000]+/g, " ")
+            .replace(/([\u4e00-\u9fff])[.．]+(?=[\u4e00-\u9fff])/g, "$1")
             .replace(/[ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘʀꜱᴛᴜᴠᴡʏᴢ]/g, ch => smallCapsMap[ch] || ch)
             .toLowerCase();
     }
@@ -729,20 +904,26 @@ class MXswTwParser extends Parser {
         if (/(?:請|请)?(?:記住|记住)[^。！？「」『』“”\n]{1,50}(?:追台灣小說|讀台灣小說|讀台灣好書|追台湾小说|读台湾小说|读台湾好书)/.test(normalized)) {
             return true;
         }
+        if (/(?:請進|请进)[^。！？「」『』“”\n]{1,70}(?:網站)?查看當前小說最新章節|查看當前小說最新章節|查看当前小说最新章节/.test(normalized)) {
+            return true;
+        }
+        if (/(?:google|谷歌|百度)\s*(?:搜索|搜尋)\s*(?:twkan|xsw|ttks|sudugu|69shu|台灣小說網|台灣好書)/i.test(normalized)) {
+            return true;
+        }
         if (/(?:本書|本文)由\S{1,45}(?:全網)?(?:獨家)?(?:首發|首发)/.test(normalized)) {
             return true;
         }
         if (/(?:請|请)?(?:記住|记住|收藏)本站(?:域名|網址|网址)?|無錯章節|无错章节|無彈窗(?:免費)?閱讀|无弹窗(?:免费)?阅读|章節報錯|章节报错|手機用戶請瀏覽|手机用户请浏览/.test(normalized)) {
             return true;
         }
-        return /(?:[?？]{3,}\s*[.．]\s*[?？]{2,}|[a-z0-9?]*\?{2,}[a-z0-9?]*\.[a-z0-9?]*\?{2,}[a-z0-9?]*|(?:[a-z0-9]\?{2,}){2,}[a-z0-9?]*\.[a-z0-9?]{2,})/i.test(text);
+        return /(?:[?？]{3,}\s*[.．]\s*[?？]{2,}|[)）(（?？*•●★☆_~-]{2,}\s*[.．]\s*[)）(（?？*•●★☆_~-]{2,}|[a-z0-9?]*\?{2,}[a-z0-9?]*\.[a-z0-9?]*\?{2,}[a-z0-9?]*|(?:[a-z0-9]\?{2,}){2,}[a-z0-9?]*\.[a-z0-9?]{2,})/i.test(text);
     }
 
     isObfuscatedSiteDomain(text) {
         let normalized = MXswTwParser.normalizeWatermarkText(text);
         return /[6６⑥➅❻𝟨𝟔𝟞𝟼➏⑹⒍][9９⑨➈❾𝟫𝟗𝟡𝟿➒⑼⒐][^\s]{1,8}[.．][^\s]{2,4}/u.test(text)
             || /\b(?:69shu|69shuba|69yuedu|xsw|ttks|twkan|piaotian|biquge|uukanshu|qidian|sudugu)[a-z0-9-]*\.[a-z]{2,6}\b/.test(normalized)
-            || /(?:[?？]{3,}\s*[.．]\s*[?？]{2,}|[a-z0-9?]*\?{2,}[a-z0-9?]*\.[a-z0-9?]*\?{2,}[a-z0-9?]*|(?:[a-z0-9]\?{2,}){2,}[a-z0-9?]*\.[a-z0-9?]{2,})/i.test(text)
+            || /(?:[?？]{3,}\s*[.．]\s*[?？]{2,}|[)）(（?？*•●★☆_~-]{2,}\s*[.．]\s*[)）(（?？*•●★☆_~-]{2,}|[a-z0-9?]*\?{2,}[a-z0-9?]*\.[a-z0-9?]*\?{2,}[a-z0-9?]*|(?:[a-z0-9]\?{2,}){2,}[a-z0-9?]*\.[a-z0-9?]{2,})/i.test(text)
             || this.isKnownSiteBannerText(text);
     }
 
@@ -762,6 +943,9 @@ class MXswTwParser extends Parser {
         }
         if (text.length <= 80 && !/[「」『』“”"']/.test(text)) {
             if (hasUrlOrDomain && !/[。！？]/.test(text)) {
+                return true;
+            }
+            if (/^(?:google|谷歌|百度)\s*(?:搜索|搜尋)\s*[a-z0-9\u4e00-\u9fff._-]{2,24}[!！.]*$/i.test(normalized)) {
                 return true;
             }
             if (/(?:全網首發|全网首发|本書首發|本书首发|最新網址|最新网址|備用網址|备用网址|永久網址|永久网址|本章未完|點此報錯|点此报错|台灣小說網|台湾小说网)/.test(normalized)) {
@@ -836,9 +1020,11 @@ class MXswTwParser extends Parser {
         }
 
         const inlineBracketedWatermarkPattern = /[([（【]\s*(?:(?:請|请)?(?:記住|记住)[^()[\]（）【】\n。！？「」『』“”]{1,160}(?:觀看最快的章節更新|观看最快的章节更新|追台灣小說|讀台灣小說|讀台灣好書|追台湾小说|读台湾小说|读台湾好书)[^()[\]（）【】\n。！？「」『』“”]{0,40}|[^()[\]（）【】\n。！？「」『』“”]{0,40}(?:寫到這[裏裡]我希望讀者|写到这里我希望读者|記一下我們域名|记一下我们域名)[^()[\]（）【】\n。！？「」『』“”]{0,160})\s*[)\]）】]/g;
+        const inlineDotSplitSitePattern = /[請请][\s\u00a0\u3000.]*[進进][\s\u00a0\u3000]+[^\n\r。！？「」『』“”]{1,60}[網网][\s\u00a0\u3000.]*站[\s\u00a0\u3000.]*查[\s\u00a0\u3000.]*看[\s\u00a0\u3000.]*[當当][\s\u00a0\u3000.]*前[\s\u00a0\u3000.]*小[\s\u00a0\u3000.]*[說说][\s\u00a0\u3000.]*最[\s\u00a0\u3000.]*新[\s\u00a0\u3000.]*章[\s\u00a0\u3000.]*[節节][!！.]*/gi;
+        const inlineSearchSitePattern = /(?:google|谷歌|百度)[\s\u00a0\u3000]*(?:搜索|搜尋)[\s\u00a0\u3000]*(?:twkan|xsw|ttks|sudugu|69shu|台灣小說網|台灣好書)[a-z0-9.-]*/gi;
         const inlinePromoDomainPattern = /(?:(?:請|请)?(?:記住|记住|收藏)(?:我們|我们|本站)?|看(?:書|书|小說|小说)就上|追(?:書|书)就上)[\s\u00a0\u3000]*[^\n\r。！？；：「」『』]{0,25}?(?:https?:\/\/[a-z0-9.-]+(?:\/[a-z0-9_./~?&=%#-]*)?|www\.[a-z0-9-]+\.[a-z]{2,}(?:\/[a-z0-9_./~?&=%#-]*)?|[a-z0-9-]{3,}\.(?:com|net|org|tw|cc|cn|la|me|co|in|cx|xyz|info|vip|top|club|site|online|icu)(?:\/[a-z0-9_./~?&=%#-]*)?)/gi;
         const inlineBrandPattern = /(?:速[\s\u00a0\u3000]*[讀读][\s\u00a0\u3000]*[穀谷])(?:[\s\u00a0\u3000]*(?:https?:\/\/[a-z0-9.-]+(?:\/[a-z0-9_./~?&=%#-]*)?|www\.[a-z0-9-]+\.[a-z]{2,}(?:\/[a-z0-9_./~?&=%#-]*)?))?/gi;
-        const obfuscatedQuestionDomainPattern = /(?:[?？]{3,}\s*[.．]\s*[?？]{2,}|[a-z0-9?]*\?{2,}[a-z0-9?]*\.[a-z0-9?]*\?{2,}[a-z0-9?]*|(?:[a-z0-9]\?{2,}){2,}[a-z0-9?]*\.[a-z0-9?]{2,})/gi;
+        const obfuscatedPlaceholderDomainPattern = /(?:[?？]{3,}\s*[.．]\s*[?？]{2,}|[)）(（?？*•●★☆_~-]{2,}\s*[.．]\s*[)）(（?？*•●★☆_~-]{2,}(?:\s*[.．]\s*[)）(（?？*•●★☆_~-]{2,})*|[a-z0-9?]*\?{2,}[a-z0-9?]*\.[a-z0-9?]*\?{2,}[a-z0-9?]*|(?:[a-z0-9]\?{2,}){2,}[a-z0-9?]*\.[a-z0-9?]{2,})/gi;
 
         for (let textNode of textNodes) {
             let text = textNode.nodeValue;
@@ -848,9 +1034,11 @@ class MXswTwParser extends Parser {
             text = this.replaceWatermark(text, singleEmojiDomainPattern, args => this.isObfuscatedSiteDomain(args[1]));
             text = this.replaceWatermark(text, borderPattern, args => isBorderWatermark(args[1], args[2], args[3]));
             text = text.replace(inlineBracketedWatermarkPattern, "");
+            text = text.replace(inlineDotSplitSitePattern, "");
+            text = text.replace(inlineSearchSitePattern, "");
             text = text.replace(inlinePromoDomainPattern, "");
             text = text.replace(inlineBrandPattern, "");
-            text = text.replace(obfuscatedQuestionDomainPattern, "");
+            text = text.replace(obfuscatedPlaceholderDomainPattern, "");
             textNode.nodeValue = text;
         }
     }
